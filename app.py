@@ -274,7 +274,7 @@ def first_existing_file() -> Path | None:
     default = Path(DEFAULT_FILE)
     if default.exists():
         return default
-    matches = sorted(Path(".").glob("*.xlsx"))
+    matches = sorted(p for p in Path(".").glob("*.xlsx") if not p.name.startswith("~$") and "kalibrasi" not in p.name.lower())
     return matches[0] if matches else None
 
 
@@ -1134,152 +1134,602 @@ def error_predictor_options(target_spec: dict[str, object], clean: pd.DataFrame)
     return [col for col in dict.fromkeys(options) if col in clean.columns and col != target_spec["target"]]
 
 
-def stable_selectbox(container, label: str, options: list[str], key: str, index: int = 0):
+# ---------------------------------------------------------------------------
+# Tampilan (UI)
+# ---------------------------------------------------------------------------
+
+# Palet kategorikal tervalidasi (urutan tetap, aman buta warna untuk seri berdampingan).
+PALETTE = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
+DEVICE_COLORS = {"Portabel 1": PALETTE[0], "Portabel 2": PALETTE[1]}
+SIGN_COLORS = {"Positif": "#257de0", "Negatif": "#ec4647"}
+INK = "#191919"
+INK_2 = "#666666"
+GRID = "#e7e7e7"
+AXIS = "#c2c2c2"
+FONT_STACK = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif'
+
+STATUS_STYLES = {
+    "Layak estimasi setelah kalibrasi": {
+        "short": "Layak estimasi",
+        "badge": "green",
+        "icon": ":material/check_circle:",
+        "hex": "#0aac23",
+    },
+    "Layak screening, wajib kalibrasi lokal": {
+        "short": "Screening + kalibrasi",
+        "badge": "yellow",
+        "icon": ":material/tune:",
+        "hex": "#fbb315",
+    },
+    "Terbatas, hanya indikasi kasar": {
+        "short": "Indikasi kasar",
+        "badge": "orange",
+        "icon": ":material/warning:",
+        "hex": "#f18a59",
+    },
+    "Tidak disarankan untuk keputusan dosis": {
+        "short": "Tidak disarankan",
+        "badge": "red",
+        "icon": ":material/block:",
+        "hex": "#dc3c3d",
+    },
+}
+SCORE_THRESHOLDS = [
+    (75, "Layak estimasi", "#0aac23"),
+    (55, "Screening", "#e59f00"),
+    (35, "Terbatas", "#dc3c3d"),
+]
+
+
+LAB_LABELS = {
+    "pH_lab": "pH",
+    "NH4_N_lab": "N-NH₄ (ppm)",
+    "NO3_N_lab": "N-NO₃ (ppm)",
+    "P_lab": "P (ppm)",
+    "K_lab": "K (ppm)",
+    "kadar_air_lab_pct": "Kadar air (%)",
+    "pasir_pct": "Pasir (%)",
+    "debu_pct": "Debu (%)",
+    "liat_pct": "Liat (%)",
+    "C_organik_pct": "C-organik (%)",
+}
+
+VAR_LABELS = {
+    "pH_portabel_1": "pH · Portabel 1",
+    "pH_portabel_2": "pH · Portabel 2",
+    "N_portabel_1": "N · Portabel 1",
+    "N_portabel_2": "N · Portabel 2",
+    "P_portabel_1": "P · Portabel 1",
+    "P_portabel_2": "P · Portabel 2",
+    "K_portabel_1": "K · Portabel 1",
+    "K_portabel_2": "K · Portabel 2",
+    "kadar_air_portabel_pct": "Kelembapan · Portabel 2",
+    "kelembapan_portabel_2": "Kelembapan · Portabel 2",
+    "pasir_pct": "Pasir (%)",
+    "debu_pct": "Debu (%)",
+    "liat_pct": "Liat (%)",
+    "C_organik_pct": "C-organik (%)",
+    "SPT": "SPT",
+    "satuan_tanah": "Satuan tanah",
+    "landform": "Landform",
+    "bahan_induk": "Bahan induk",
+    "tekstur_kelas": "Kelas tekstur",
+    "C_organik_kelas": "Kelas C-organik",
+    "vegetasi": "Vegetasi",
+}
+
+PARAMETER_ORDER = ["pH", "N-NH4", "N-NO3", "P", "K", "Kelembapan"]
+PARAMETER_UNITS = {"pH": "", "N-NH4": "ppm", "N-NO3": "ppm", "P": "ppm", "K": "ppm", "Kelembapan": "%"}
+
+GLOSSARY = """
+**r (Pearson)** — kekuatan hubungan linear lab vs portabel (−1 s.d. 1). |r| ≥ 0,6 tergolong kuat.
+
+**ρ (Spearman)** — hubungan monoton berbasis peringkat; tahan terhadap pencilan.
+
+**Bias (ē)** — rata-rata *portabel − lab*. Positif = alat cenderung membaca lebih tinggi.
+
+**MAE / RMSE** — besar galat rata-rata dalam satuan parameter. RMSE lebih menghukum galat besar.
+
+**nRMSE (%)** — RMSE dibagi rentang nilai lab, sehingga bisa dibandingkan antar parameter.
+
+**R²** — proporsi variasi yang dijelaskan model (0–1).
+
+**Skor kelayakan** — 45% korelasi + 35% (1 − nRMSE) + 20% (1 − bias relatif), skala 0–100.
+"""
+
+CSS = """
+<style>
+.block-container {padding-top: 1.4rem; padding-bottom: 2.5rem; max-width: 1440px;}
+[data-testid="stHeader"] {background: transparent;}
+.hero {
+  background: linear-gradient(120deg, #1f3328 0%, #2f5239 60%, #5b5a3c 100%);
+  color: #fff; border-radius: 14px; padding: 18px 26px 16px; margin-bottom: .4rem;
+  box-shadow: 0 4px 16px rgba(31, 51, 40, .16);
+}
+.hero-eyebrow {font-size: .7rem; text-transform: uppercase; letter-spacing: .14em; opacity: .7; font-weight: 600; margin-bottom: 4px;}
+.hero-title {font-size: 1.5rem; font-weight: 650; line-height: 1.25; letter-spacing: -.01em;}
+.hero-sub {margin-top: 4px; font-size: .92rem; opacity: .88;}
+.hero-chips {margin-top: 12px; display: flex; gap: 8px; flex-wrap: wrap;}
+.hero-chip {
+  background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.22);
+  padding: 2px 11px; border-radius: 999px; font-size: .78rem; white-space: nowrap;
+}
+.sec-title {font-size: 1.05rem; font-weight: 650; color: #191919; margin: .35rem 0 0;}
+.sec-sub {font-size: .83rem; color: #666; margin: .1rem 0 .45rem;}
+.chart-title {font-size: .93rem; font-weight: 600; color: #191919; margin: 0;}
+.chart-sub {font-size: .78rem; color: #666; margin: 0 0 .1rem;}
+.insight {
+  border-left: 4px solid var(--accent, #3d6b45); background: #f4f7f2;
+  padding: 10px 14px; border-radius: 8px; font-size: .9rem; color: #191919; line-height: 1.55;
+}
+.insight ul {margin: .2rem 0 0 1.1rem; padding: 0;}
+.insight li {margin: .1rem 0;}
+.card-param {font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; color: #666; font-weight: 600;}
+.card-device {font-size: 1.02rem; font-weight: 650; color: #191919;}
+.card-score {font-size: 1.9rem; font-weight: 700; color: #191919; line-height: 1.1; margin-top: 4px;}
+.card-score span {font-size: .85rem; color: #666; font-weight: 500;}
+.card-meta {font-size: .76rem; color: #666; margin-top: 2px;}
+[data-testid="stMetricValue"] {font-size: 1.45rem;}
+[data-testid="stMetricLabel"] p {font-size: .82rem;}
+.stTabs [data-baseweb="tab-list"] {gap: 6px;}
+.stTabs [data-baseweb="tab"] {padding-left: 4px; padding-right: 4px;}
+</style>
+"""
+
+
+def setup_plotly_theme() -> None:
+    import plotly.graph_objects as go
+    import plotly.io as pio
+
+    template = go.layout.Template(pio.templates["plotly_white"])
+    template.layout.update(
+        font={"family": FONT_STACK, "size": 12, "color": INK_2},
+        colorway=PALETTE,
+        margin={"l": 8, "r": 12, "t": 36, "b": 8},
+        legend={
+            "orientation": "h",
+            "yanchor": "bottom",
+            "y": 1.01,
+            "xanchor": "left",
+            "x": 0,
+            "title": {"text": ""},
+            "font": {"size": 11, "color": INK_2},
+        },
+        hoverlabel={"bgcolor": "white", "bordercolor": AXIS, "font": {"size": 12, "color": INK, "family": FONT_STACK}},
+        barcornerradius=4,
+        bargap=0.3,
+        plot_bgcolor="white",
+        paper_bgcolor="rgba(0,0,0,0)",
+    )
+    for axis in (template.layout.xaxis, template.layout.yaxis):
+        axis.update(
+            gridcolor=GRID,
+            linecolor=AXIS,
+            zerolinecolor=AXIS,
+            tickfont={"size": 11, "color": INK_2},
+            title={"font": {"size": 12, "color": INK_2}},
+        )
+    pio.templates["soil"] = template
+    px.defaults.template = "soil"
+    px.defaults.color_discrete_sequence = PALETTE
+
+
+def inject_css() -> None:
+    st.markdown(CSS, unsafe_allow_html=True)
+
+
+def section_title(title: str, subtitle: str | None = None) -> None:
+    html = f"<div class='sec-title'>{title}</div>"
+    if subtitle:
+        html += f"<div class='sec-sub'>{subtitle}</div>"
+    st.markdown(html, unsafe_allow_html=True)
+
+
+def chart_title(title: str, subtitle: str | None = None) -> None:
+    html = f"<div class='chart-title'>{title}</div>"
+    if subtitle:
+        html += f"<div class='chart-sub'>{subtitle}</div>"
+    st.markdown(html, unsafe_allow_html=True)
+
+
+def insight_box(body_html: str, accent: str = "#3d6b45") -> None:
+    st.markdown(f"<div class='insight' style='--accent:{accent}'>{body_html}</div>", unsafe_allow_html=True)
+
+
+def show_chart(fig, height: int = 340, key: str | None = None) -> None:
+    show_legend = fig.layout.showlegend is not False and len(fig.data) > 1
+    fig.update_layout(
+        height=height,
+        title_text="",
+        legend_title_text="",
+        margin={"t": 36 if show_legend else 10},
+    )
+    st.plotly_chart(
+        fig,
+        width="stretch",
+        key=key,
+        config={"displaylogo": False, "modeBarButtonsToRemove": ["lasso2d", "select2d", "autoScale2d"]},
+    )
+
+
+def show_table(df: pd.DataFrame, height: int | None = None, progress_cols: Iterable[str] = ()) -> None:
+    progress_cols = set(progress_cols)
+    config = {}
+    float_cols = [col for col in df.columns if col not in progress_cols and pd.api.types.is_float_dtype(df[col])]
+    has_missing = bool(df.isna().to_numpy().any())
+    for col in df.columns:
+        if col in progress_cols:
+            config[col] = st.column_config.ProgressColumn(col, min_value=0, max_value=100, format="%.0f")
+        elif col in float_cols and not has_missing:
+            fmt = "%.4f" if "p-value" in str(col) else "%.3f"
+            config[col] = st.column_config.NumberColumn(col, format=fmt)
+    data = df
+    if has_missing:
+        data = df.copy()
+        for col in data.columns:
+            if col in float_cols:
+                pattern = "{:.4f}" if "p-value" in str(col) else "{:.3f}"
+                data[col] = data[col].map(lambda v, pattern=pattern: "–" if pd.isna(v) else pattern.format(v))
+            elif col not in progress_cols:
+                data[col] = data[col].map(lambda v: "–" if v is None or (not isinstance(v, str) and pd.isna(v)) else v)
+    kwargs = {"height": height} if height else {}
+    st.dataframe(data, width="stretch", hide_index=True, column_config=config, **kwargs)
+
+
+def spt_order(values: Iterable[object]) -> list[str]:
+    def sort_key(value: object) -> tuple[int, str]:
+        text = str(value)
+        return (int(text), text) if text.isdigit() else (10**6, text)
+
+    return sorted({str(value) for value in values if str(value) != ""}, key=sort_key)
+
+
+def sample_label(df: pd.DataFrame, max_len: int = 26) -> pd.Series:
+    vegetation = df["vegetasi"].astype(str).map(lambda text: text if len(text) <= max_len else text[: max_len - 1].rstrip(" ,") + "…")
+    return "SPT " + df["SPT"].astype(str) + "." + df["unit_lahan"].astype(str) + " · " + vegetation
+
+
+def status_style(label: str) -> dict[str, str]:
+    return STATUS_STYLES.get(label, {"short": label, "badge": "gray", "icon": ":material/help:", "hex": "#999999"})
+
+
+def short_calibration(intercept: float, slope: float) -> str:
+    if pd.isna(intercept) or pd.isna(slope):
+        return "Tidak cukup data"
+    sign = "+" if slope >= 0 else "−"
+    return f"ŷ_lab = {intercept:.3f} {sign} {abs(slope):.3f}·x"
+
+
+def corr_strength(r: float) -> str:
+    if pd.isna(r):
+        return "tidak terhitung"
+    value = abs(r)
+    if value < 0.2:
+        level = "sangat lemah"
+    elif value < 0.4:
+        level = "lemah"
+    elif value < 0.6:
+        level = "sedang"
+    elif value < 0.8:
+        level = "kuat"
+    else:
+        level = "sangat kuat"
+    direction = "positif" if r >= 0 else "negatif"
+    return f"{level} dan {direction}"
+
+
+def r2_strength(r2: float) -> str:
+    if pd.isna(r2):
+        return "tidak terhitung"
+    if r2 >= 0.7:
+        return "kuat"
+    if r2 >= 0.4:
+        return "sedang"
+    if r2 >= 0.2:
+        return "lemah"
+    return "sangat lemah"
+
+
+def fmt_num(value: float, digits: int = 3) -> str:
+    if value is None or pd.isna(value):
+        return "-"
+    return f"{value:,.{digits}f}"
+
+
+def stable_selectbox(container, label: str, options: list[str], key: str, index: int = 0, **kwargs):
     if not options:
         return None
     safe_index = min(max(index, 0), len(options) - 1)
     if st.session_state.get(key) not in options:
         st.session_state[key] = options[safe_index]
-    return container.selectbox(label, options, key=key)
+    return container.selectbox(label, options, key=key, **kwargs)
 
 
-def stable_multiselect(container, label: str, options: list[str], key: str, default: list[str] | None = None):
+def stable_multiselect(
+    container,
+    label: str,
+    options: list[str],
+    key: str,
+    default: list[str] | None = None,
+    **kwargs,
+):
     default = options if default is None else default
     if key in st.session_state:
         st.session_state[key] = [item for item in st.session_state[key] if item in options]
-    return container.multiselect(label, options, default=default, key=key)
+        return container.multiselect(label, options, key=key, **kwargs)
+    return container.multiselect(label, options, default=default, key=key, **kwargs)
 
 
-def render_lab_distribution(clean: pd.DataFrame, title: str = "Distribusi Parameter Laboratorium") -> None:
-    lab_cols = [
-        "pH_lab",
-        "NH4_N_lab",
-        "NO3_N_lab",
-        "P_lab",
-        "K_lab",
-        "kadar_air_lab_pct",
-        "pasir_pct",
-        "debu_pct",
-        "liat_pct",
-        "C_organik_pct",
-    ]
-    available = [col for col in lab_cols if col in clean.columns]
-    if not available:
-        return
-    long_df = clean[["SPT", "unit_lahan", "vegetasi", *available]].melt(
-        id_vars=["SPT", "unit_lahan", "vegetasi"],
-        var_name="parameter",
-        value_name="nilai",
-    )
-    long_df = long_df.dropna(subset=["nilai"])
-    if long_df.empty:
-        return
-    fig = px.box(
-        long_df,
-        x="SPT",
-        y="nilai",
-        color="SPT",
-        facet_col="parameter",
-        facet_col_wrap=3,
-        points="all",
-        hover_data=["unit_lahan", "vegetasi"],
-        title=title,
-    )
-    fig.update_yaxes(matches=None)
-    fig.update_xaxes(matches=None)
-    fig.update_layout(xaxis_title="SPT", yaxis_title="Nilai", showlegend=False)
-    st.plotly_chart(fig, width="stretch")
+def stable_choice(container, label: str, options: list[str], key: str, widget: str = "segmented", **kwargs):
+    """Segmented control / pills yang selalu punya pilihan valid dan tidak bisa kosong."""
+    if not options:
+        return None
+    if st.session_state.get(key) not in options:
+        st.session_state[key] = options[0]
+    factory = container.segmented_control if widget == "segmented" else container.pills
+    value = factory(label, options, key=key, selection_mode="single", **kwargs)
+    return value if value in options else options[0]
 
 
-def render_class_distribution(clean: pd.DataFrame) -> None:
-    class_cols = {
-        "pH_kelas": "pH",
-        "N_kelas": "N",
-        "P_kelas": "P",
-        "K_kelas": "K",
-        "tekstur_kelas": "Tekstur",
-        "C_organik_kelas": "C-organik",
-    }
-    rows = []
-    for col, label in class_cols.items():
-        if col not in clean.columns:
-            continue
-        counts = clean[col].fillna("Tidak ada kelas").astype(str).str.strip().replace("", "Tidak ada kelas").value_counts()
-        for kelas, jumlah in counts.items():
-            rows.append({"parameter": label, "kelas": kelas, "jumlah": jumlah})
-    if not rows:
-        return
+# ---------------------------------------------------------------------------
+# Komponen grafik
+# ---------------------------------------------------------------------------
+
+
+def score_chart(matrix: pd.DataFrame, height: int = 340):
+    plot_df = matrix.copy()
+    plot_df["status"] = plot_df["rekomendasi"].map(lambda label: status_style(label)["short"])
     fig = px.bar(
-        pd.DataFrame(rows),
-        x="kelas",
-        y="jumlah",
-        color="parameter",
-        facet_col="parameter",
-        facet_col_wrap=3,
-        title="Sebaran Kelas/Kriteria Tanah",
-        labels={"kelas": "Kelas", "jumlah": "Jumlah sampel"},
-    )
-    fig.update_xaxes(matches=None, tickangle=-25)
-    fig.update_yaxes(matches=None)
-    st.plotly_chart(fig, width="stretch")
-
-
-def render_agreement_overview_charts(stats_df: pd.DataFrame) -> None:
-    if stats_df.empty:
-        return
-    plot_df = stats_df.copy()
-    plot_df["label"] = plot_df["parameter"] + " - " + plot_df["alat"]
-
-    left, right = st.columns(2)
-    fig_corr = px.bar(
         plot_df,
-        x="label",
-        y="Pearson_r",
-        color="parameter",
-        title="Korelasi Pearson per Parameter-Alat",
-        labels={"label": "", "Pearson_r": "r (Pearson)"},
-    )
-    fig_corr.add_hline(y=0, line_dash="dot", line_color="#6B7280")
-    fig_corr.update_xaxes(tickangle=-35)
-    left.plotly_chart(fig_corr, width="stretch")
-
-    fig_error = px.bar(
-        plot_df,
-        x="label",
-        y="MAE",
+        x="parameter",
+        y="skor_kelayakan",
         color="alat",
-        title="MAE per Parameter-Alat",
-        labels={"label": "", "MAE": "MAE (galat absolut rata-rata)"},
+        barmode="group",
+        color_discrete_map=DEVICE_COLORS,
+        category_orders={"parameter": PARAMETER_ORDER},
+        text=plot_df["skor_kelayakan"].round(0),
+        hover_data={"status": True, "Pearson_r": ":.3f", "nRMSE_range_pct": ":.1f", "skor_kelayakan": ":.1f"},
+        labels={
+            "skor_kelayakan": "Skor kelayakan",
+            "parameter": "",
+            "alat": "Alat",
+            "status": "Status",
+            "Pearson_r": "r",
+            "nRMSE_range_pct": "nRMSE (%)",
+        },
     )
-    fig_error.update_xaxes(tickangle=-35)
-    right.plotly_chart(fig_error, width="stretch")
+    fig.update_traces(textposition="outside", textfont={"size": 11, "color": INK}, cliponaxis=False)
+    for value, label, color in SCORE_THRESHOLDS:
+        fig.add_hline(y=value, line_dash="dot", line_color=color, line_width=1.2)
+        fig.add_annotation(
+            x=1.01,
+            xref="paper",
+            xanchor="left",
+            y=value,
+            yref="y",
+            text=f"{label}<br>≥ {value}",
+            showarrow=False,
+            align="left",
+            font={"size": 10, "color": color},
+        )
+    fig.update_yaxes(range=[0, 105])
+    fig.update_layout(margin={"r": 78})
+    return fig
+
+
+def render_best_cards(best: pd.DataFrame) -> None:
+    if best.empty:
+        return
+    best = best.set_index("parameter").reindex([p for p in PARAMETER_ORDER if p in set(best["parameter"])]).reset_index()
+    columns = st.columns(len(best))
+    for column, (_, row) in zip(columns, best.iterrows()):
+        style = status_style(row["rekomendasi"])
+        unit = PARAMETER_UNITS.get(row["parameter"], "")
+        with column.container(border=True):
+            st.markdown(
+                f"<div class='card-param'>{row['parameter']}</div>"
+                f"<div class='card-device'>{row['alat']}</div>"
+                f"<div class='card-score'>{row['skor_kelayakan']:.0f}<span> / 100</span></div>",
+                unsafe_allow_html=True,
+            )
+            st.progress(min(max(float(row["skor_kelayakan"]) / 100, 0.0), 1.0))
+            st.badge(style["short"], icon=style["icon"], color=style["badge"])
+            st.markdown(
+                f"<div class='card-meta'>r = {fmt_num(row['Pearson_r'], 2)} · MAE {fmt_num(row['MAE'], 2)} {unit}</div>",
+                unsafe_allow_html=True,
+            )
+
+
+def overview_insight(matrix: pd.DataFrame) -> None:
+    if matrix.empty:
+        return
+    total = len(matrix)
+    usable = matrix["skor_kelayakan"].ge(55).sum()
+    top = matrix.sort_values("skor_kelayakan", ascending=False).iloc[0]
+    best = matrix.sort_values("skor_kelayakan", ascending=False).groupby("parameter").first()
+    device_wins = best["alat"].value_counts()
+    leader = device_wins.index[0]
+    avoid = matrix[matrix["rekomendasi"].eq("Tidak disarankan untuk keputusan dosis")]
+    avoid_text = ", ".join(f"{r.parameter} ({r.alat})" for r in avoid.itertuples()) or "tidak ada"
+    items = [
+        f"<b>{usable} dari {total}</b> kombinasi parameter–alat mencapai skor ≥ 55 (layak screening atau lebih), "
+        "dengan syarat dikalibrasi lokal.",
+        f"Skor tertinggi: <b>{top['parameter']} – {top['alat']}</b> ({top['skor_kelayakan']:.0f}/100, "
+        f"r = {fmt_num(top['Pearson_r'], 2)}).",
+        f"<b>{leader}</b> menjadi alat terbaik pada <b>{device_wins.iloc[0]} dari {len(best)}</b> parameter.",
+        f"Jangan dipakai sebagai dasar dosis: <b>{avoid_text}</b>.",
+    ]
+    insight_box("<b>Temuan utama</b><ul>" + "".join(f"<li>{item}</li>" for item in items) + "</ul>")
+
+
+def render_lab_distribution(clean: pd.DataFrame) -> None:
+    available = [col for col in LAB_LABELS if col in clean.columns]
+    if not available:
+        st.info("Kolom laboratorium tidak ditemukan.")
+        return
+
+    selected = stable_choice(
+        st,
+        "Parameter laboratorium",
+        available,
+        key="lab_dist_param",
+        widget="pills",
+        format_func=lambda col: LAB_LABELS[col],
+    )
+    left, right = st.columns([3, 2], gap="medium")
+    with left:
+        plot_df = clean[["SPT", "unit_lahan", "vegetasi", selected]].copy()
+        plot_df[selected] = to_number(plot_df[selected])
+        plot_df = plot_df.dropna(subset=[selected])
+        chart_title(f"{LAB_LABELS[selected]} per SPT", "Setiap titik = satu sampel; kotak = kuartil dan median.")
+        fig = px.box(
+            plot_df,
+            x="SPT",
+            y=selected,
+            points="all",
+            hover_data=["unit_lahan", "vegetasi"],
+            category_orders={"SPT": spt_order(plot_df["SPT"])},
+            labels={selected: LAB_LABELS[selected], "SPT": "SPT"},
+        )
+        fig.update_traces(
+            marker={"size": 8, "color": PALETTE[0], "line": {"width": 1.5, "color": "white"}},
+            line={"color": PALETTE[0], "width": 1.5},
+            fillcolor="rgba(37,125,224,0.12)",
+            jitter=0.35,
+        )
+        show_chart(fig, height=360, key="lab_box")
+    with right:
+        chart_title("Statistik deskriptif laboratorium", "Semua parameter, seluruh sampel.")
+        numeric = clean[available].apply(to_number)
+        desc = pd.DataFrame(
+            {
+                "Parameter": [LAB_LABELS[col] for col in available],
+                "n": numeric.count().to_numpy(),
+                "Rata-rata": numeric.mean().to_numpy(),
+                "SD": numeric.std().to_numpy(),
+                "Min": numeric.min().to_numpy(),
+                "Median": numeric.median().to_numpy(),
+                "Maks": numeric.max().to_numpy(),
+            }
+        )
+        show_table(desc, height=390)
+
+
+def class_bar(clean: pd.DataFrame, col: str, order: list[str] | None = None):
+    counts = clean[col].dropna().astype(str).str.strip()
+    counts = counts[counts.ne("")].value_counts()
+    if counts.empty:
+        return None
+    plot_df = counts.rename_axis("kelas").reset_index(name="jumlah")
+    if order:
+        plot_df["kelas"] = pd.Categorical(plot_df["kelas"], [o for o in order if o in set(plot_df["kelas"])] + [k for k in plot_df["kelas"] if k not in order])
+        plot_df = plot_df.sort_values("kelas")
+    else:
+        plot_df = plot_df.sort_values("jumlah")
+    fig = px.bar(plot_df, x="jumlah", y="kelas", orientation="h", text="jumlah", labels={"jumlah": "Jumlah sampel", "kelas": ""})
+    fig.update_traces(marker_color=PALETTE[0], textposition="outside", textfont={"color": INK}, cliponaxis=False)
+    fig.update_xaxes(showgrid=False, showticklabels=False, title="", range=[0, float(plot_df["jumlah"].max()) * 1.18])
+    return fig
+
+
+def render_soil_character(clean: pd.DataFrame) -> None:
+    c1, c2, c3 = st.columns([1, 1, 1.3], gap="medium")
+    with c1:
+        chart_title("Kelas tekstur", "Jumlah sampel per kelas.")
+        fig = class_bar(clean, "tekstur_kelas") if "tekstur_kelas" in clean.columns else None
+        if fig is None:
+            st.caption("Data kelas tekstur belum tersedia.")
+        else:
+            show_chart(fig, height=280, key="class_texture")
+    with c2:
+        chart_title("Kelas C-organik", "Diurutkan dari sangat rendah ke sangat tinggi.")
+        order = ["Sangat Rendah", "Rendah", "Sedang", "Tinggi", "Sangat Tinggi"]
+        fig = class_bar(clean, "C_organik_kelas", order) if "C_organik_kelas" in clean.columns else None
+        if fig is None:
+            st.caption("Data kelas C-organik belum tersedia.")
+        else:
+            fig.update_yaxes(autorange="reversed")
+            show_chart(fig, height=280, key="class_corg")
+    with c3:
+        chart_title("Komposisi fraksi tanah per SPT", "Rata-rata pasir, debu, dan liat (%).")
+        frac_cols = [col for col in ["pasir_pct", "debu_pct", "liat_pct"] if col in clean.columns]
+        if not frac_cols:
+            st.caption("Data fraksi tekstur belum tersedia.")
+            return
+        frac = clean[["SPT", *frac_cols]].copy()
+        frac[frac_cols] = frac[frac_cols].apply(to_number)
+        frac = frac.groupby("SPT", as_index=False)[frac_cols].mean().melt(id_vars="SPT", var_name="fraksi", value_name="persen")
+        frac["fraksi"] = frac["fraksi"].map({"pasir_pct": "Pasir", "debu_pct": "Debu", "liat_pct": "Liat"})
+        fig = px.bar(
+            frac,
+            x="persen",
+            y="SPT",
+            color="fraksi",
+            orientation="h",
+            category_orders={"SPT": spt_order(frac["SPT"])[::-1], "fraksi": ["Pasir", "Debu", "Liat"]},
+            color_discrete_sequence=[PALETTE[3], PALETTE[2], PALETTE[1]],
+            hover_data={"persen": ":.1f"},
+            labels={"persen": "Persen (%)", "SPT": "SPT", "fraksi": "Fraksi"},
+        )
+        fig.update_traces(marker_line_color="white", marker_line_width=2)
+        fig.update_layout(barmode="stack", bargap=0.35)
+        show_chart(fig, height=280, key="frac_stack")
 
 
 def render_replicate_variability(rep_summary: pd.DataFrame) -> None:
     if rep_summary.empty:
+        st.info("Data ulangan alat portabel tidak tersedia.")
         return
     plot_df = rep_summary.dropna(subset=["cv_pct"]).copy()
     if plot_df.empty:
+        st.info("CV ulangan tidak dapat dihitung.")
         return
-    top_df = plot_df.sort_values("cv_pct", ascending=False).head(20)
-    top_df["sampel"] = "SPT " + top_df["SPT"].astype(str) + "." + top_df["unit_lahan"].astype(str) + " - " + top_df["vegetasi"]
-    fig = px.bar(
-        top_df,
-        x="cv_pct",
-        y="sampel",
-        color="variabel",
-        orientation="h",
-        title="20 Pembacaan Portabel dengan Variasi Ulangan Tertinggi",
-        labels={"cv_pct": "CV ulangan (%)", "sampel": "Sampel"},
-    )
-    fig.update_layout(yaxis={"categoryorder": "total ascending"})
-    st.plotly_chart(fig, width="stretch")
+    plot_df["alat"] = np.where(plot_df["variabel"].str.endswith("_1"), "Portabel 1", "Portabel 2")
+    plot_df["variabel_label"] = plot_df["variabel"].map(lambda col: VAR_LABELS.get(col, col))
+
+    left, right = st.columns([1, 1.4], gap="medium")
+    with left:
+        chart_title("Median CV ulangan per variabel", "Semakin kecil = pembacaan alat semakin konsisten.")
+        med = plot_df.groupby(["variabel_label", "alat"], as_index=False)["cv_pct"].median()
+        fig = px.bar(
+            med.sort_values("cv_pct"),
+            x="cv_pct",
+            y="variabel_label",
+            color="alat",
+            orientation="h",
+            color_discrete_map=DEVICE_COLORS,
+            category_orders={"alat": list(DEVICE_COLORS)},
+            text=med.sort_values("cv_pct")["cv_pct"].round(1),
+            labels={"cv_pct": "Median CV (%)", "variabel_label": ""},
+        )
+        fig.update_traces(textposition="outside", textfont={"color": INK, "size": 11}, cliponaxis=False)
+        fig.update_layout(yaxis={"categoryorder": "total ascending"})
+        show_chart(fig, height=380, key="cv_median")
+    with right:
+        chart_title("15 pembacaan dengan variasi ulangan tertinggi", "Kandidat pengukuran ulang di lapangan.")
+        top_df = plot_df.sort_values("cv_pct", ascending=False).head(15).copy()
+        top_df["sampel"] = sample_label(top_df) + " — " + top_df["variabel_label"]
+        fig = px.bar(
+            top_df,
+            x="cv_pct",
+            y="sampel",
+            color="alat",
+            orientation="h",
+            color_discrete_map=DEVICE_COLORS,
+            category_orders={"alat": list(DEVICE_COLORS)},
+            hover_data={"vegetasi": True, "rata_rata": ":.2f", "simpangan_baku": ":.2f", "rentang": ":.2f", "cv_pct": ":.1f"},
+            labels={"cv_pct": "CV ulangan (%)", "sampel": "", "rata_rata": "Rata-rata", "simpangan_baku": "SD", "rentang": "Rentang"},
+        )
+        fig.update_layout(yaxis={"categoryorder": "total ascending"})
+        show_chart(fig, height=380, key="cv_top")
 
 
 def render_problem_map() -> None:
-    st.subheader("Peta Analisis Sesuai Rumusan Masalah")
-    st.caption("Bagian ini adalah peta kerja: setiap rumusan masalah dihubungkan dengan data yang dipakai, metode hitung, dan hasil yang dibaca.")
-    st.dataframe(
+    section_title(
+        "Peta analisis sesuai rumusan masalah",
+        "Setiap rumusan masalah dihubungkan dengan data, metode, dan hasil yang dibaca.",
+    )
+    show_table(
         pd.DataFrame(
             [
                 {
@@ -1288,13 +1738,15 @@ def render_problem_map() -> None:
                     "Data yang dipakai": "Pasangan nilai lab dan portabel untuk pH, N, P, K, dan kelembapan",
                     "Metode": "r Pearson, ρ Spearman, regresi linear ŷ = β₀ + β₁x, MAE, RMSE",
                     "Output yang dibaca": "r, ρ, β₀, β₁, R², galat, bias alat, dan kesesuaian alat",
+                    "Halaman": "Korelasi Lab-Portabel",
                 },
                 {
                     "Rumusan masalah": "Pengaruh tekstur dan C-organik terhadap kinerja alat",
                     "Pertanyaan analisis": "Seberapa baik bacaan alat portabel dan faktor tanah dapat menduga selisih alat-lab?",
-                    "Data yang dipakai": "Y (respons) = galat portabel - lab sesuai alat ukur; Xⱼ (prediktor) = bacaan portabel terpilih, tekstur, C-organik, SPT, vegetasi, dan faktor tanah",
+                    "Data yang dipakai": "Y = galat portabel − lab; Xⱼ = bacaan portabel, tekstur, C-organik, SPT, vegetasi",
                     "Metode": "Regresi berganda Ŷ = β₀ + β₁X₁ + ... + βₚXₚ + ε",
                     "Output yang dibaca": "βⱼ, Xⱼ, R², RMSE, prediksi galat, dan residual model selisih",
+                    "Halaman": "Regresi Berganda",
                 },
                 {
                     "Rumusan masalah": "Rekomendasi teknis penggunaan alat",
@@ -1302,177 +1754,366 @@ def render_problem_map() -> None:
                     "Data yang dipakai": "Hasil korelasi, galat, bias, skor kelayakan, dan persamaan kalibrasi",
                     "Metode": "Sintesis, matriks kelayakan, persamaan kalibrasi",
                     "Output yang dibaca": "Rekomendasi penggunaan alat dan arahan kalibrasi per parameter",
+                    "Halaman": "Ringkasan → Kelayakan & rekomendasi",
                 },
             ]
-        ),
-        width="stretch",
-        hide_index=True,
+        )
     )
 
 
-def sidebar_data_source() -> str | Path | object | None:
-    st.sidebar.header("Sumber Data")
-    default_file = first_existing_file()
-    uploaded = st.sidebar.file_uploader("Unggah workbook Excel", type=["xlsx"])
-    if uploaded is not None:
-        st.sidebar.success("Menggunakan file unggahan.")
-        return uploaded
-    if default_file:
-        st.sidebar.info(f"Menggunakan file lokal: {default_file.name}")
-        return default_file
-    st.sidebar.error("Tidak ada file Excel di folder kerja.")
-    return None
+def matrix_display(matrix: pd.DataFrame) -> pd.DataFrame:
+    display = matrix.copy()
+    display["_urut"] = display["parameter"].map({name: i for i, name in enumerate(PARAMETER_ORDER)}).fillna(99)
+    display = display.sort_values(["_urut", "skor_kelayakan"], ascending=[True, False])
+    display["persamaan_kalibrasi_lab"] = display.apply(
+        lambda row: short_calibration(row["intercept_portable_to_lab"], row["slope_portable_to_lab"]),
+        axis=1,
+    )
+    cols = [
+        "parameter",
+        "alat",
+        "n",
+        "skor_kelayakan",
+        "rekomendasi",
+        "Pearson_r",
+        "Spearman_rho",
+        "bias",
+        "MAE",
+        "RMSE",
+        "nRMSE_range_pct",
+        "persamaan_kalibrasi_lab",
+    ]
+    return academic_display_table(display, cols)
+
+
+def render_recommendations(matrix: pd.DataFrame) -> None:
+    left, right = st.columns([3, 2], gap="medium")
+    with left:
+        chart_title("Skor kelayakan alat per parameter", "Garis putus-putus = ambang kategori rekomendasi.")
+        show_chart(score_chart(matrix), height=360, key="score_chart")
+    with right:
+        with st.container(border=True):
+            st.markdown("**SOP ringkas penggunaan alat portabel**")
+            st.markdown(
+                """
+1. Ambil **≥ 5 ulangan** pada titik yang sama, gunakan rata-ratanya.
+2. Catat kelembapan, tekstur, C-organik, SPT, dan vegetasi tiap sampel.
+3. Pakai nilai portabel sebagai **screening**, lalu koreksi dengan persamaan kalibrasi.
+4. Skor **< 55** → jangan jadikan dasar tunggal keputusan dosis.
+5. Kalibrasi ulang bila pindah SPT, tekstur dominan, atau kelembapan berubah nyata.
+6. Validasi lab untuk sampel bergalat tinggi, sangat liat, C-organik ekstrem, atau sangat basah.
+                """
+            )
+    chart_title("Matriks kelayakan lengkap", "Diurutkan per parameter; persamaan kalibrasi memetakan bacaan portabel (x) ke nilai lab.")
+    show_table(matrix_display(matrix), progress_cols=["Skor kelayakan"])
+
+
+# ---------------------------------------------------------------------------
+# Halaman
+# ---------------------------------------------------------------------------
 
 
 def render_overview(data: dict[str, pd.DataFrame]) -> None:
     clean = data["clean"]
     errors = data["errors"]
-    stats_df = all_agreement_stats(clean)
-    matrix = recommendation_matrix(stats_df)
+    matrix = recommendation_matrix(all_agreement_stats(clean))
+    best = (
+        matrix.sort_values("skor_kelayakan", ascending=False).groupby("parameter", as_index=False).first()
+        if not matrix.empty
+        else pd.DataFrame()
+    )
 
-    render_problem_map()
+    k1, k2, k3, k4, k5 = st.columns(5)
+    k1.metric("Sampel tanah", f"{len(clean):,}", border=True, help="Baris data bersih setelah penggabungan semua sheet.")
+    k2.metric("SPT", clean["SPT"].nunique(), border=True, help="Satuan peta tanah yang tercakup.")
+    k3.metric("Jenis vegetasi", clean["vegetasi"].nunique(), border=True)
+    k4.metric("Pasangan lab–portabel", f"{len(errors):,}", border=True, help="Jumlah observasi galat dari semua parameter dan alat.")
+    k5.metric("Ulangan portabel", f"{len(data['replicates']):,}", border=True, help="Total pembacaan ulangan alat portabel.")
 
-    st.subheader("Ringkasan Dataset")
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Sampel bersih", f"{len(clean):,}")
-    c2.metric("SPT", clean["SPT"].nunique())
-    c3.metric("Observasi galat", f"{len(errors):,}")
-    c4.metric("Ulangan portabel", f"{len(data['replicates']):,}")
+    if matrix.empty:
+        st.warning("Statistik kesesuaian belum dapat dihitung dari data ini.")
+        return
 
-    st.markdown("#### Visualisasi Ringkasan")
-    render_class_distribution(clean)
-    render_lab_distribution(clean)
-    render_replicate_variability(data["replicate_summary"])
+    overview_insight(matrix)
+    section_title("Alat terbaik per parameter", "Skor kelayakan 0–100 dari korelasi, galat ternormalisasi, dan bias.")
+    render_best_cards(best)
 
-    st.markdown("#### Statistik Inti Laboratorium")
-    lab_cols = [
-        "pH_lab",
-        "NH4_N_lab",
-        "NO3_N_lab",
-        "P_lab",
-        "K_lab",
-        "kadar_air_lab_pct",
-        "pasir_pct",
-        "debu_pct",
-        "liat_pct",
-        "C_organik_pct",
+    st.write("")
+    tab_rec, tab_lab, tab_soil, tab_rep, tab_map = st.tabs(
+        [
+            "Kelayakan & rekomendasi",
+            "Sebaran data lab",
+            "Karakter tanah",
+            "Konsistensi ulangan",
+            "Peta rumusan masalah",
+        ]
+    )
+    with tab_rec:
+        render_recommendations(matrix)
+    with tab_lab:
+        render_lab_distribution(clean)
+    with tab_soil:
+        render_soil_character(clean)
+    with tab_rep:
+        render_replicate_variability(data["replicate_summary"])
+    with tab_map:
+        render_problem_map()
+
+
+def correlation_insight(stats_row: pd.Series, matrix_row: pd.Series | None, unit: str, device: str) -> None:
+    r = stats_row["Pearson_r"]
+    p = stats_row["Pearson_p"]
+    bias = stats_row["bias"]
+    unit_text = f" {unit}" if unit and unit != "pH" else ""
+    signif = "signifikan (p < 0,05)" if pd.notna(p) and p < 0.05 else "belum signifikan (p ≥ 0,05)"
+    if pd.isna(bias) or abs(bias) < 1e-9:
+        bias_text = "Rata-rata bacaan alat hampir sama dengan lab."
+    elif bias > 0:
+        bias_text = f"{device} cenderung <b>lebih tinggi</b> dari lab rata-rata {abs(bias):.3f}{unit_text}."
+    else:
+        bias_text = f"{device} cenderung <b>lebih rendah</b> dari lab rata-rata {abs(bias):.3f}{unit_text}."
+    r2 = stats_row["R2_portable_to_lab"]
+    items = [
+        f"Hubungan <b>{corr_strength(r)}</b> (r = {fmt_num(r)}), {signif}.",
+        bias_text,
+        f"Persamaan kalibrasi menjelaskan <b>{0 if pd.isna(r2) else r2 * 100:.0f}%</b> variasi nilai lab.",
     ]
-    summary = clean[[col for col in lab_cols if col in clean.columns]].describe().T
-    st.dataframe(summary, width="stretch")
-
-    st.markdown("#### Matriks Kelayakan Awal")
-    cols = [
-        "parameter",
-        "alat",
-        "n",
-        "Pearson_r",
-        "Spearman_rho",
-        "bias",
-        "MAE",
-        "RMSE",
-        "nRMSE_range_pct",
-        "skor_kelayakan",
-        "rekomendasi",
-        "persamaan_kalibrasi_lab",
-    ]
-    st.dataframe(academic_display_table(matrix, cols), width="stretch", hide_index=True)
+    accent = "#3d6b45"
+    if matrix_row is not None:
+        style = status_style(matrix_row["rekomendasi"])
+        accent = style["hex"]
+        items.append(f"Status: <b>{matrix_row['rekomendasi']}</b> (skor {matrix_row['skor_kelayakan']:.0f}/100).")
+    insight_box("<b>Interpretasi</b><ul>" + "".join(f"<li>{item}</li>" for item in items) + "</ul>", accent=accent)
 
 
 def render_correlation(data: dict[str, pd.DataFrame]) -> None:
     clean = data["clean"]
     stats_df = all_agreement_stats(clean)
+    if stats_df.empty:
+        st.warning("Tidak ada pasangan data lab–portabel yang dapat dianalisis.")
+        return
+    matrix = recommendation_matrix(stats_df)
 
-    st.subheader("Korelasi dan Kesesuaian Alat")
-    st.caption("e = y_portabel - y_lab (bias). Persamaan kalibrasi memperkirakan ŷ_lab dari x_portabel.")
-    render_agreement_overview_charts(stats_df)
-
-    parameter_options = stats_df["parameter"].dropna().unique().tolist()
-    col1, col2 = st.columns(2)
-    parameter = stable_selectbox(col1, "Parameter", parameter_options, key="correlation_parameter")
+    section_title(
+        "Korelasi & kesesuaian alat portabel terhadap laboratorium",
+        "Galat e = y_portabel − y_lab. Persamaan kalibrasi memperkirakan ŷ_lab dari bacaan x_portabel.",
+    )
+    available = set(stats_df["parameter"].dropna())
+    parameter_options = [p for p in PARAMETER_ORDER if p in available] + sorted(available - set(PARAMETER_ORDER))
+    c1, c2 = st.columns([3, 2])
+    parameter = stable_choice(c1, "Parameter", parameter_options, key="correlation_parameter")
     device_options = stats_df.loc[stats_df["parameter"].eq(parameter), "alat"].unique().tolist()
-    device = stable_selectbox(col2, "Alat", device_options, key="correlation_device")
+    device = stable_choice(c2, "Alat", device_options, key="correlation_device")
 
     spec = next(item for item in COMPARISONS if item.parameter == parameter and item.device == device)
     pair_source = clean.copy()
     pair_source["lab_value"] = to_number(pair_source[spec.lab_col])
     pair_source["portable_value"] = to_number(pair_source[spec.portable_col])
-    pair_source = pair_source[pair_source["lab_value"].notna() & pair_source["portable_value"].notna()]
+    pair_source = pair_source[pair_source["lab_value"].notna() & pair_source["portable_value"].notna()].copy()
     pair_source["galat"] = pair_source["portable_value"] - pair_source["lab_value"]
 
     stats_row = stats_df[(stats_df["parameter"].eq(parameter)) & (stats_df["alat"].eq(device))].iloc[0]
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("r (Pearson)", f"{stats_row['Pearson_r']:.3f}", f"p_r={format_p(stats_row['Pearson_p'])}")
-    m2.metric("ρ (Spearman)", f"{stats_row['Spearman_rho']:.3f}", f"p_ρ={format_p(stats_row['Spearman_p'])}")
-    m3.metric("MAE (galat absolut)", f"{stats_row['MAE']:.3f} {spec.unit}")
-    m4.metric("RMSE (akar galat kuadrat)", f"{stats_row['RMSE']:.3f} {spec.unit}")
+    matrix_match = matrix[(matrix["parameter"].eq(parameter)) & (matrix["alat"].eq(device))]
+    matrix_row = matrix_match.iloc[0] if not matrix_match.empty else None
+    unit = spec.unit
+    unit_suffix = "" if unit == "pH" else f" {unit}"
 
-    st.info(calibration_text(stats_row["intercept_portable_to_lab"], stats_row["slope_portable_to_lab"]))
-    st.latex(LINEAR_REGRESSION_LATEX)
+    left, right = st.columns([3, 2], gap="medium")
+    with left:
+        with st.container(border=True):
+            chart_title(
+                f"Kalibrasi {parameter}: {device} → laboratorium",
+                "Garis putus = regresi kalibrasi; garis titik = kesesuaian sempurna (1:1).",
+            )
+            fig = px.scatter(
+                pair_source,
+                x="portable_value",
+                y="lab_value",
+                hover_data={"SPT": True, "unit_lahan": True, "vegetasi": True, "galat": ":.3f"},
+                labels={
+                    "portable_value": f"x portabel ({parameter}{unit_suffix})",
+                    "lab_value": f"y lab ({parameter}{unit_suffix})",
+                    "galat": "Galat",
+                    "unit_lahan": "Unit lahan",
+                    "vegetasi": "Vegetasi",
+                },
+            )
+            fig.update_traces(marker={"size": 10, "color": PALETTE[0], "line": {"width": 1.5, "color": "white"}}, name="Sampel", showlegend=True)
+            lo = float(min(pair_source["portable_value"].min(), pair_source["lab_value"].min()))
+            hi = float(max(pair_source["portable_value"].max(), pair_source["lab_value"].max()))
+            fig.add_scatter(x=[lo, hi], y=[lo, hi], mode="lines", name="Garis 1:1", line={"color": AXIS, "dash": "dot", "width": 1.5})
+            add_regression_line(fig, pair_source, "portable_value", "lab_value", name="Kalibrasi linear")
+            for trace in fig.data:
+                if str(trace.name).startswith("Kalibrasi linear"):
+                    trace.line.color = PALETTE[1]
+            show_chart(fig, height=400, key="calib_scatter")
+    with right:
+        m1, m2, m3 = st.columns(3)
+        m1.metric("r Pearson", fmt_num(stats_row["Pearson_r"]), f"p = {format_p(stats_row['Pearson_p'])}", delta_color="off", delta_arrow="off", border=True)
+        m2.metric("ρ Spearman", fmt_num(stats_row["Spearman_rho"]), f"p = {format_p(stats_row['Spearman_p'])}", delta_color="off", delta_arrow="off", border=True)
+        m3.metric("n sampel", int(stats_row["n"]), border=True)
+        m4, m5, m6 = st.columns(3)
+        m4.metric("Bias ē", fmt_num(stats_row["bias"]), border=True, help=f"Rata-rata portabel − lab{unit_suffix}.")
+        m5.metric("MAE", fmt_num(stats_row["MAE"]), border=True, help=f"Galat absolut rata-rata{unit_suffix}.")
+        m6.metric("RMSE", fmt_num(stats_row["RMSE"]), border=True, help=f"Akar rerata kuadrat galat{unit_suffix}.")
+        correlation_insight(stats_row, matrix_row, unit, device)
+        b0 = stats_row["intercept_portable_to_lab"]
+        b1 = stats_row["slope_portable_to_lab"]
+        if pd.notna(b0) and pd.notna(b1):
+            sign = "+" if b1 >= 0 else "-"
+            st.latex(rf"\hat{{y}}_{{lab}} = {b0:.3f} {sign} {abs(b1):.3f}\,x_{{portabel}}")
 
-    fig = px.scatter(
-        pair_source,
-        x="portable_value",
-        y="lab_value",
-        color="SPT",
-        hover_data=["unit_lahan", "vegetasi", "satuan_tanah", "galat"],
-        labels={
-            "portable_value": f"x_portabel ({parameter} {device}, {spec.unit})",
-            "lab_value": f"y_lab ({parameter} lab, {spec.unit})",
-        },
-        title=f"{parameter}: Kalibrasi {device} ke Lab",
+    tab_err, tab_all, tab_table = st.tabs(
+        [
+            "Sebaran galat",
+            "Perbandingan semua parameter",
+            "Tabel statistik lengkap",
+        ]
     )
-    add_regression_line(fig, pair_source, "portable_value", "lab_value", name="Kalibrasi linear")
-    st.plotly_chart(fig, width="stretch")
+    with tab_err:
+        c1, c2 = st.columns(2, gap="medium")
+        with c1:
+            chart_title(f"Distribusi galat {parameter} – {device}", "Garis abu = nol; garis oranye = bias rata-rata.")
+            fig_hist = px.histogram(pair_source, x="galat", nbins=14, labels={"galat": f"Galat e{unit_suffix}", "count": "Jumlah"})
+            fig_hist.update_traces(marker_color=PALETTE[0], marker_line_color="white", marker_line_width=2)
+            fig_hist.update_layout(bargap=0.05, yaxis_title="Jumlah sampel")
+            fig_hist.add_vline(x=0, line_color=AXIS, line_width=1.5)
+            fig_hist.add_vline(x=float(stats_row["bias"]), line_color=PALETTE[1], line_dash="dash", line_width=2)
+            show_chart(fig_hist, height=320, key="err_hist")
+        with c2:
+            chart_title(f"Galat {parameter} – {device} per SPT", "Kotak di atas nol = alat membaca lebih tinggi dari lab.")
+            fig_box = px.box(
+                pair_source,
+                x="SPT",
+                y="galat",
+                points="all",
+                hover_data=["unit_lahan", "vegetasi", "satuan_tanah"],
+                category_orders={"SPT": spt_order(pair_source["SPT"])},
+                labels={"galat": f"Galat e{unit_suffix}", "SPT": "SPT"},
+            )
+            fig_box.update_traces(
+                marker={"size": 8, "color": PALETTE[0], "line": {"width": 1.5, "color": "white"}},
+                line={"color": PALETTE[0], "width": 1.5},
+                fillcolor="rgba(37,125,224,0.12)",
+            )
+            fig_box.add_hline(y=0, line_color=AXIS, line_dash="dot")
+            show_chart(fig_box, height=320, key="err_box")
+    with tab_all:
+        c1, c2 = st.columns(2, gap="medium")
+        plot_df = stats_df.copy()
+        with c1:
+            chart_title("Korelasi Pearson (r)", "Semakin mendekati 1 = semakin searah dengan lab.")
+            fig_corr = px.bar(
+                plot_df,
+                x="parameter",
+                y="Pearson_r",
+                color="alat",
+                barmode="group",
+                color_discrete_map=DEVICE_COLORS,
+                category_orders={"parameter": PARAMETER_ORDER},
+                text=plot_df["Pearson_r"].round(2),
+                labels={"parameter": "", "Pearson_r": "r (Pearson)", "alat": "Alat"},
+            )
+            fig_corr.update_traces(textposition="outside", textfont={"color": INK, "size": 11}, cliponaxis=False)
+            fig_corr.add_hline(y=0, line_color=AXIS)
+            show_chart(fig_corr, height=330, key="all_corr")
+        with c2:
+            chart_title("nRMSE (%)", "Galat relatif terhadap rentang nilai lab, setara antar satuan. Semakin kecil semakin baik.")
+            fig_err = px.bar(
+                plot_df,
+                x="parameter",
+                y="nRMSE_range_pct",
+                color="alat",
+                barmode="group",
+                color_discrete_map=DEVICE_COLORS,
+                category_orders={"parameter": PARAMETER_ORDER},
+                text=plot_df["nRMSE_range_pct"].round(0),
+                labels={"parameter": "", "nRMSE_range_pct": "nRMSE (%)", "alat": "Alat"},
+            )
+            fig_err.update_traces(textposition="outside", textfont={"color": INK, "size": 11}, cliponaxis=False)
+            show_chart(fig_err, height=330, key="all_nrmse")
+    with tab_table:
+        show_cols = [
+            "parameter",
+            "alat",
+            "n",
+            "bias",
+            "MAE",
+            "RMSE",
+            "MAPE_pct",
+            "nRMSE_range_pct",
+            "Pearson_r",
+            "Pearson_p",
+            "Spearman_rho",
+            "Spearman_p",
+            "R2_portable_to_lab",
+            "intercept_portable_to_lab",
+            "slope_portable_to_lab",
+        ]
+        show_table(academic_display_table(stats_df, show_cols, include_linear_equation=True))
 
-    fig_error = px.histogram(
-        pair_source,
-        x="galat",
-        nbins=14,
-        color="SPT",
-        labels={"galat": f"e (galat, {spec.unit})"},
-        title=f"Sebaran galat {parameter} - {device}",
-    )
-    st.plotly_chart(fig_error, width="stretch")
 
-    fig_box = px.box(
-        pair_source,
-        x="SPT",
-        y="galat",
-        color="SPT",
-        points="all",
-        hover_data=["unit_lahan", "vegetasi", "satuan_tanah"],
-        title=f"Galat {parameter} - {device} per SPT",
-        labels={"galat": f"e (galat, {spec.unit})", "SPT": "SPT"},
-    )
-    st.plotly_chart(fig_box, width="stretch")
-
-    st.markdown("#### Semua Hasil Statistik")
-    show_cols = [
-        "parameter",
-        "alat",
-        "n",
-        "bias",
-        "MAE",
-        "RMSE",
-        "MAPE_pct",
-        "nRMSE_range_pct",
-        "Pearson_r",
-        "Pearson_p",
-        "Spearman_rho",
-        "Spearman_p",
-        "R2_portable_to_lab",
-        "intercept_portable_to_lab",
-        "slope_portable_to_lab",
+def regression_insight(summary: dict[str, float | str], coef: pd.DataFrame, target_spec: dict[str, object]) -> None:
+    r2 = float(summary["R2"])
+    adj = float(summary["Adj_R2"])
+    n = int(summary["n"])
+    p = int(summary["jumlah_prediktor"])
+    unit = str(target_spec["unit"])
+    unit_suffix = "" if unit == "pH" else f" {unit}"
+    items = [
+        f"Model menjelaskan <b>{r2 * 100:.0f}%</b> variasi selisih alat–lab (kekuatan <b>{r2_strength(r2)}</b>).",
+        f"Rata-rata prediksi meleset ±<b>{float(summary['RMSE']):.3f}{unit_suffix}</b> (RMSE).",
     ]
-    st.dataframe(academic_display_table(stats_df, show_cols, include_linear_equation=True), width="stretch", hide_index=True)
+    terms = coef[coef["prediktor"].ne("intercept")].head(3)
+    if not terms.empty:
+        parts = []
+        for row in terms.itertuples():
+            arrow = "↑" if row.koefisien >= 0 else "↓"
+            parts.append(f"{arrow} {VAR_LABELS.get(row.prediktor, row.prediktor)} ({row.koefisien:+.3f})")
+        items.append("Koefisien terbesar: " + ", ".join(parts) + ".")
+    accent = "#3d6b45"
+    if r2 - adj > 0.1 or n < 10 * max(p, 1):
+        items.append(
+            f"Perhatian: rasio sampel/prediktor = {n}/{p}. R²<sub>adj</sub> ({adj:.3f}) jauh di bawah R² "
+            "atau sampel sedikit: waspadai overfitting, kurangi prediktor."
+            if r2 - adj > 0.1
+            else f"Perhatian: rasio sampel/prediktor = {n}/{p} (< 10). Interpretasikan koefisien dengan hati-hati."
+        )
+        accent = "#f18a59"
+    insight_box("<b>Interpretasi model</b><ul>" + "".join(f"<li>{item}</li>" for item in items) + "</ul>", accent=accent)
+
+
+def all_error_regressions(clean: pd.DataFrame) -> pd.DataFrame:
+    rows = []
+    for item in ERROR_REGRESSION_TARGETS:
+        if item["target"] not in clean.columns:
+            continue
+        predictors = [col for col in item["default_predictors"] if col in clean.columns]
+        _, item_summary, _ = regression_with_prediction(clean, item["target"], predictors, [])
+        row = {"Y": item["label"], "parameter": item["parameter"], "alat": item["device"]}
+        if "R2" not in item_summary:
+            row["catatan"] = item_summary.get("catatan", "-")
+        else:
+            row.update(
+                {
+                    "n": item_summary["n"],
+                    "jumlah_prediktor": item_summary["jumlah_prediktor"],
+                    "R2": item_summary["R2"],
+                    "Adj_R2": item_summary["Adj_R2"],
+                    "MAE": item_summary["MAE"],
+                    "RMSE": item_summary["RMSE"],
+                    "catatan": "",
+                }
+            )
+        rows.append(row)
+    return pd.DataFrame(rows)
 
 
 def render_factor_analysis(data: dict[str, pd.DataFrame]) -> None:
     clean = data["clean"]
-    st.subheader("Regresi Berganda untuk Menduga Selisih Alat-Lab")
-    st.caption(
-        "Y (variabel respons) adalah selisih/galat alat portabel terhadap hasil laboratorium (portabel - lab). "
-        "X adalah bacaan alat portabel yang dipilih, dengan faktor tanah opsional sebagai variabel koreksi."
+    section_title(
+        "Regresi berganda untuk menduga selisih alat–lab",
+        "Y = galat alat portabel terhadap lab (portabel − lab). X = bacaan alat portabel, dengan faktor tanah opsional sebagai koreksi.",
     )
 
     available_targets = [item for item in ERROR_REGRESSION_TARGETS if item["target"] in clean.columns]
@@ -1480,41 +2121,57 @@ def render_factor_analysis(data: dict[str, pd.DataFrame]) -> None:
         st.warning("Kolom selisih alat-lab belum tersedia untuk regresi.")
         return
 
-    left, right = st.columns([1, 2])
-    device_options = list(dict.fromkeys(item["device"] for item in available_targets))
-    selected_device = stable_selectbox(left, "Alat ukur", device_options, key="regression_device")
-    target_labels = [item["label"] for item in available_targets if item["device"] == selected_device]
-    target_label = stable_selectbox(right, "Y selisih yang diduga", target_labels, key="regression_target")
-    target_spec = next(
-        item for item in available_targets if item["label"] == target_label and item["device"] == selected_device
-    )
+    controls, results = st.columns([1, 2.7], gap="medium")
+    with controls:
+        with st.container(border=True):
+            st.markdown("**Pengaturan model**")
+            device_options = list(dict.fromkeys(item["device"] for item in available_targets))
+            selected_device = stable_choice(st, "Alat ukur", device_options, key="regression_device")
+            target_labels = [item["label"] for item in available_targets if item["device"] == selected_device]
+            target_label = stable_selectbox(
+                st,
+                "Y selisih yang diduga",
+                target_labels,
+                key="regression_target",
+                format_func=lambda label: label.replace("Selisih ", "").replace(f" - {selected_device}", ""),
+            )
+            target_spec = next(
+                item for item in available_targets if item["label"] == target_label and item["device"] == selected_device
+            )
 
-    available_numeric = error_predictor_options(target_spec, clean)
-    default_numeric = [col for col in target_spec["default_predictors"] if col in available_numeric]
-    available_category = [col for col in CATEGORY_PREDICTORS if col in clean.columns]
+            available_numeric = error_predictor_options(target_spec, clean)
+            default_numeric = [col for col in target_spec["default_predictors"] if col in available_numeric]
+            available_category = [col for col in CATEGORY_PREDICTORS if col in clean.columns]
 
-    left, right = st.columns([2, 1])
-    selected_numeric = stable_multiselect(
-        left,
-        "Prediktor numerik X",
-        available_numeric,
-        key=f"regression_numeric_predictors_{target_spec['target']}",
-        default=default_numeric,
-    )
-    selected_category = stable_multiselect(
-        right,
-        "Prediktor kategori X",
-        available_category,
-        key="regression_category_predictors",
-        default=[],
-    )
-    selected_spts = stable_multiselect(
-        st,
-        "Filter SPT",
-        sorted(clean["SPT"].dropna().unique()),
-        key="regression_spts",
-        default=[],
-    )
+            selected_numeric = stable_multiselect(
+                st,
+                "Prediktor numerik X",
+                available_numeric,
+                key=f"regression_numeric_predictors_{target_spec['target']}",
+                default=default_numeric,
+                format_func=lambda col: VAR_LABELS.get(col, col),
+            )
+            selected_category = stable_multiselect(
+                st,
+                "Prediktor kategori X",
+                available_category,
+                key="regression_category_predictors",
+                default=[],
+                format_func=lambda col: VAR_LABELS.get(col, col),
+                placeholder="Opsional: pilih faktor kategori",
+                help="Kategori diubah menjadi variabel dummy; tiap kategori menambah banyak prediktor.",
+            )
+            selected_spts = stable_multiselect(
+                st,
+                "Filter SPT",
+                spt_order(clean["SPT"].dropna()),
+                key="regression_spts",
+                default=[],
+                placeholder="Semua SPT",
+            )
+            with st.expander("Rumus model"):
+                st.latex(MULTIPLE_REGRESSION_LATEX)
+                st.caption("Residual = Y aktual − Y prediksi. Mendekati 0 = model membaca pola selisih dengan baik.")
 
     model_df = clean.copy()
     if selected_spts:
@@ -1526,219 +2183,1093 @@ def render_factor_analysis(data: dict[str, pd.DataFrame]) -> None:
         selected_numeric,
         selected_category,
     )
+    unit = str(target_spec["unit"])
+    unit_suffix = "" if unit == "pH" else f" ({unit})"
 
-    st.markdown("#### Ringkasan Model Terpilih")
-    if coef.empty:
-        st.warning(summary.get("catatan", "Regresi belum dapat dihitung."))
-    else:
-        m1, m2, m3, m4, m5 = st.columns(5)
-        m1.metric("n", int(summary["n"]))
-        m2.metric("p (prediktor)", int(summary["jumlah_prediktor"]))
-        m3.metric("R²", f"{summary['R2']:.3f}")
-        m4.metric("R²_adj", f"{summary['Adj_R2']:.3f}")
-        m5.metric("RMSE (akar galat kuadrat)", f"{summary['RMSE']:.3f} {target_spec['unit']}")
+    with results:
+        if coef.empty:
+            st.warning(summary.get("catatan", "Regresi belum dapat dihitung."))
+        else:
+            m1, m2, m3, m4, m5 = st.columns(5)
+            m1.metric("n sampel", int(summary["n"]), border=True)
+            m2.metric("p prediktor", int(summary["jumlah_prediktor"]), border=True)
+            m3.metric("R²", f"{summary['R2']:.3f}", border=True)
+            m4.metric("R² adj", f"{summary['Adj_R2']:.3f}", border=True)
+            m5.metric("RMSE", f"{summary['RMSE']:.3f}", border=True, help=f"Satuan: {unit}")
+            regression_insight(summary, coef, target_spec)
+            st.caption(f"Model: {summary['formula']}")
 
-        st.info(f"{summary['formula']} ({target_spec['label']} sebagai Y selisih; {selected_device} sebagai alat ukur).")
-        st.latex(MULTIPLE_REGRESSION_LATEX)
-        st.caption(
-            "Residual model = Y_galat aktual - Y_galat prediksi. "
-            "Residual positif berarti selisih aktual lebih besar daripada prediksi model; residual negatif berarti lebih kecil. "
-            "Semakin dekat residual ke 0, semakin baik model membaca pola selisih alat-lab."
-        )
-
-        coef_plot = coef[coef["prediktor"].ne("intercept")].copy()
-        if not coef_plot.empty:
-            fig_coef = px.bar(
-                coef_plot,
-                x="koefisien",
-                y="prediktor",
-                orientation="h",
-                title=f"βⱼ: Koefisien Regresi Berganda untuk {target_spec['label']}",
-                labels={"koefisien": "β̂ⱼ (estimasi koefisien)", "prediktor": "Xⱼ (prediktor asli)"},
+            target_col = target_spec["target"]
+            prediction = prediction.copy()
+            prediction["sampel"] = sample_label(prediction)
+            tab_pred, tab_coef, tab_resid, tab_data = st.tabs(
+                [
+                    "Aktual vs prediksi",
+                    "Koefisien β",
+                    "Residual",
+                    "Data",
+                ]
             )
-            fig_coef.add_vline(x=0, line_dash="dot", line_color="#6B7280")
-            fig_coef.update_layout(yaxis={"categoryorder": "total ascending"})
-            st.plotly_chart(fig_coef, width="stretch")
+            with tab_pred:
+                fig_pred = px.scatter(
+                    prediction,
+                    x=target_col,
+                    y="prediksi",
+                    hover_data={"sampel": True, "residual": ":.3f", target_col: ":.3f", "prediksi": ":.3f"},
+                    labels={target_col: f"Selisih aktual{unit_suffix}", "prediksi": f"Selisih prediksi{unit_suffix}", "sampel": "Sampel"},
+                )
+                fig_pred.update_traces(marker={"size": 10, "color": PALETTE[0], "line": {"width": 1.5, "color": "white"}}, name="Sampel", showlegend=True)
+                lo = float(min(prediction[target_col].min(), prediction["prediksi"].min()))
+                hi = float(max(prediction[target_col].max(), prediction["prediksi"].max()))
+                fig_pred.add_scatter(x=[lo, hi], y=[lo, hi], mode="lines", name="Garis 1:1 (prediksi sempurna)", line={"color": PALETTE[1], "dash": "dash", "width": 2})
+                show_chart(fig_pred, height=380, key="reg_pred")
+            with tab_coef:
+                coef_plot = coef[coef["prediktor"].ne("intercept")].copy()
+                if coef_plot.empty:
+                    st.caption("Tidak ada koefisien prediktor.")
+                else:
+                    coef_plot["label"] = coef_plot["suku_model"] + " · " + coef_plot["prediktor"].map(lambda col: VAR_LABELS.get(col, col))
+                    coef_plot["arah"] = np.where(coef_plot["koefisien"] >= 0, "Positif", "Negatif")
+                    fig_coef = px.bar(
+                        coef_plot,
+                        x="koefisien",
+                        y="label",
+                        color="arah",
+                        orientation="h",
+                        color_discrete_map=SIGN_COLORS,
+                        text=coef_plot["koefisien"].map(lambda v: f"{v:+.3f}"),
+                        labels={"koefisien": "β̂ⱼ (estimasi koefisien)", "label": "", "arah": "Arah"},
+                    )
+                    fig_coef.update_traces(textposition="outside", textfont={"color": INK, "size": 11}, cliponaxis=False)
+                    fig_coef.add_vline(x=0, line_color=AXIS)
+                    fig_coef.update_layout(yaxis={"categoryorder": "total ascending"})
+                    show_chart(fig_coef, height=max(260, 46 * len(coef_plot) + 80), key="reg_coef")
+                show_table(coefficient_display_table(coef))
+            with tab_resid:
+                resid = prediction.sort_values("residual", ascending=False).copy()
+                resid["arah"] = np.where(resid["residual"] >= 0, "Positif", "Negatif")
+                fig_resid = px.bar(
+                    resid,
+                    x="sampel",
+                    y="residual",
+                    color="arah",
+                    color_discrete_map=SIGN_COLORS,
+                    hover_data={target_col: ":.3f", "prediksi": ":.3f", "residual": ":.3f"},
+                    labels={"residual": f"Residual e{unit_suffix}", "sampel": "", "arah": "Residual"},
+                )
+                fig_resid.add_hline(y=0, line_color=AXIS)
+                fig_resid.update_xaxes(tickangle=-45, tickfont={"size": 10})
+                fig_resid.update_layout(bargap=0.15)
+                st.caption("Positif = selisih aktual lebih besar dari prediksi; negatif = lebih kecil.")
+                show_chart(fig_resid, height=400, key="reg_resid")
+            with tab_data:
+                prediction_display = (
+                    prediction.drop(columns=["sampel"])
+                    .sort_values("abs_residual", ascending=False)
+                    .rename(columns={target_col: f"Y_galat aktual ({target_spec['label']})"})
+                )
+                show_table(academic_display_table(prediction_display), height=380)
 
-        fig_pred = px.scatter(
-            prediction,
-            x=target_spec["target"],
-            y="prediksi",
-            color="SPT",
-            hover_data=["unit_lahan", "vegetasi", "residual"],
-            title=f"Y_galat Aktual vs Prediksi: {target_spec['label']}",
-            labels={
-                target_spec["target"]: f"Y_galat aktual ({target_spec['unit']})",
-                "prediksi": f"Y_galat prediksi ({target_spec['unit']})",
-            },
-        )
-        min_val = float(min(prediction[target_spec["target"]].min(), prediction["prediksi"].min()))
-        max_val = float(max(prediction[target_spec["target"]].max(), prediction["prediksi"].max()))
-        fig_pred.add_scatter(
-            x=[min_val, max_val],
-            y=[min_val, max_val],
-            mode="lines",
-            name="Garis 1:1",
-            line={"color": "#111827", "dash": "dash"},
-        )
-        st.plotly_chart(fig_pred, width="stretch")
+    st.write("")
+    section_title(
+        "Perbandingan semua model selisih",
+        "Setiap model memakai prediktor bawaan (bacaan alat terkait) tanpa filter SPT.",
+    )
+    summary_df = all_error_regressions(clean)
+    if summary_df.empty:
+        return
+    left, right = st.columns([2, 3], gap="medium")
+    with left:
+        if "R2" in summary_df.columns:
+            plot_df = summary_df.dropna(subset=["R2"])
+            fig_all = px.bar(
+                plot_df,
+                x="parameter",
+                y="R2",
+                color="alat",
+                barmode="group",
+                color_discrete_map=DEVICE_COLORS,
+                category_orders={"parameter": PARAMETER_ORDER},
+                text=plot_df["R2"].round(2),
+                labels={"parameter": "", "R2": "R²", "alat": "Alat"},
+            )
+            fig_all.update_traces(textposition="outside", textfont={"color": INK, "size": 11}, cliponaxis=False)
+            fig_all.update_yaxes(range=[0, max(1.0, float(plot_df["R2"].max()) * 1.15)])
+            show_chart(fig_all, height=340, key="reg_all")
+    with right:
+        show_table(academic_display_table(summary_df.drop(columns=["parameter"])), height=360)
 
-        fig_resid = px.bar(
-            prediction.sort_values("abs_residual", ascending=False),
-            x="vegetasi",
-            y="residual",
-            color="SPT",
-            hover_data=["unit_lahan", target_spec["target"], "prediksi", "abs_residual"],
-            title=f"Residual Model Selisih: {target_spec['label']}",
-            labels={"residual": f"e (residual, {target_spec['unit']})", "vegetasi": "Vegetasi"},
-        )
-        fig_resid.add_hline(y=0, line_dash="dot", line_color="#6B7280")
-        fig_resid.update_xaxes(tickangle=-35)
-        st.plotly_chart(fig_resid, width="stretch")
 
-        st.markdown("#### Koefisien Model")
-        st.dataframe(coefficient_display_table(coef), width="stretch", hide_index=True)
+# ---------------------------------------------------------------------------
+# Data Kalibrasi: regresi linear sederhana X -> Y per sheet
+# ---------------------------------------------------------------------------
 
-        st.markdown("#### Data Selisih Aktual, Prediksi, dan Residual")
-        prediction_display = prediction.sort_values("abs_residual", ascending=False).rename(
-            columns={target_spec["target"]: f"Y_galat aktual ({target_spec['label']})"}
-        )
-        st.dataframe(academic_display_table(prediction_display), width="stretch", hide_index=True)
+CALIBRATION_DEFAULT_FILE = "Data_Kalibrasi.xlsx"
+CALIBRATION_PAGES = ["Ringkasan Kalibrasi", "Regresi Linear", "Data per Sheet"]
+DATASETS = ["Lab vs Portabel", "Data Kalibrasi"]
+ALPHA = 0.05
 
-    st.markdown("#### Ringkasan Regresi Semua Y Selisih")
-    rows = []
-    for item in ERROR_REGRESSION_TARGETS:
-        if item["target"] not in clean.columns:
+
+@dataclass(frozen=True)
+class CalibrationPair:
+    x_key: str
+    x_col: str
+    y_key: str
+    name: str
+
+
+@dataclass(frozen=True)
+class CalibrationSheetSpec:
+    sheet: str
+    label: str
+    unit: str
+    header_rows: tuple[int, int]
+    last_col: str
+    spt_col: str
+    ffill_cols: tuple[str, ...]
+    unit_col: str
+    veg_col: str
+    ys: tuple[tuple[str, str, str], ...]
+    pairs: tuple[CalibrationPair, ...]
+
+
+CALIBRATION_SHEETS = [
+    CalibrationSheetSpec(
+        sheet="Kadar Air Portabel",
+        label="Kadar Air",
+        unit="%",
+        header_rows=(2, 3),
+        last_col="I",
+        spt_col="B",
+        ffill_cols=("B",),
+        unit_col="C",
+        veg_col="D",
+        ys=(("Y", "E", "Kadar air lab (%)"),),
+        pairs=(
+            CalibrationPair("X1", "H", "Y", "Kalibrasi linear KA portabel"),
+            CalibrationPair("X2", "I", "Y", "Kalibrasi terkoreksi C-organik"),
+        ),
+    ),
+    CalibrationSheetSpec(
+        sheet="pH",
+        label="pH",
+        unit="",
+        header_rows=(2, 5),
+        last_col="M",
+        spt_col="B",
+        ffill_cols=("B", "C", "D", "E"),
+        unit_col="F",
+        veg_col="G",
+        ys=(("Y", "H", "pH (H₂O) lab"),),
+        pairs=(
+            CalibrationPair("X1", "L", "Y", "Kalibrasi Portabel 1"),
+            CalibrationPair("X2", "M", "Y", "Kalibrasi Portabel 2"),
+        ),
+    ),
+    CalibrationSheetSpec(
+        sheet="N",
+        label="Nitrogen",
+        unit="ppm",
+        header_rows=(2, 6),
+        last_col="S",
+        spt_col="B",
+        ffill_cols=("B", "C", "D", "E"),
+        unit_col="F",
+        veg_col="G",
+        ys=(
+            ("Y1", "H", "NH₄-N lab (ppm)"),
+            ("Y2", "I", "NO₃-N lab (ppm)"),
+            ("Y3", "J", "NH₄+NO₃ lab (ppm)"),
+        ),
+        pairs=(
+            CalibrationPair("X1", "N", "Y1", "NH₄ · Portabel 1"),
+            CalibrationPair("X2", "O", "Y1", "NH₄ · Portabel 2"),
+            CalibrationPair("X3", "P", "Y2", "NO₃ · Portabel 1"),
+            CalibrationPair("X4", "Q", "Y2", "NO₃ · Portabel 2"),
+            CalibrationPair("X5", "R", "Y3", "NH₄+NO₃ · Portabel 1"),
+            CalibrationPair("X6", "S", "Y3", "NH₄+NO₃ · Portabel 2"),
+        ),
+    ),
+    CalibrationSheetSpec(
+        sheet="P",
+        label="Fosfor (P)",
+        unit="ppm",
+        header_rows=(1, 4),
+        last_col="M",
+        spt_col="B",
+        ffill_cols=("B", "C", "D", "E"),
+        unit_col="F",
+        veg_col="G",
+        ys=(("Y", "H", "P₂O₅ tersedia lab (ppm)"),),
+        pairs=(
+            CalibrationPair("X1", "L", "Y", "Kalibrasi Portabel 1"),
+            CalibrationPair("X2", "M", "Y", "Kalibrasi Portabel 2"),
+        ),
+    ),
+    CalibrationSheetSpec(
+        sheet="K",
+        label="Kalium (K)",
+        unit="ppm",
+        header_rows=(2, 5),
+        last_col="M",
+        spt_col="B",
+        ffill_cols=("B", "C", "D", "E"),
+        unit_col="F",
+        veg_col="G",
+        ys=(("Y", "H", "K₂O tersedia lab (ppm)"),),
+        pairs=(
+            CalibrationPair("X1", "L", "Y", "Kalibrasi Portabel 1"),
+            CalibrationPair("X2", "M", "Y", "Kalibrasi Portabel 2"),
+        ),
+    ),
+]
+CALIBRATION_SPEC_BY_SHEET = {spec.sheet: spec for spec in CALIBRATION_SHEETS}
+
+CALIBRATION_GLOSSARY = """
+**Model** — regresi linear sederhana Y = β₀ + β₁X + ε, satu X terhadap satu Y.
+
+**β₀ / β₁** — intersep dan kemiringan garis. Bila X adalah nilai hasil kalibrasi, idealnya β₀ ≈ 0 dan β₁ ≈ 1.
+
+**SE, t, p** — galat baku koefisien, statistik uji t, dan nilai p. Koefisien signifikan bila p < 0,05.
+
+**R² / R² adj** — proporsi variasi Y yang dijelaskan X (adj = dikoreksi jumlah prediktor).
+
+**Uji F (ANOVA)** — menguji apakah model linear lebih baik daripada rata-rata saja.
+
+**SEE** — galat baku estimasi, √(SSE / (n − 2)). **RMSE / MAE** — besar galat prediksi dalam satuan Y.
+
+**Shapiro–Wilk** — uji normalitas residual (p > 0,05 = normal).
+
+**Durbin–Watson** — autokorelasi residual (nilai ≈ 2 = tidak ada autokorelasi).
+
+**Breusch–Pagan** — homoskedastisitas residual (p > 0,05 = ragam residual konstan).
+"""
+
+
+def column_index(letter: str) -> int:
+    from openpyxl.utils import column_index_from_string
+
+    return column_index_from_string(letter) - 1
+
+
+def column_letters(first: str, last: str) -> list[str]:
+    from openpyxl.utils import get_column_letter
+
+    return [get_column_letter(i) for i in range(column_index(first) + 1, column_index(last) + 2)]
+
+
+def first_calibration_file() -> Path | None:
+    default = Path(CALIBRATION_DEFAULT_FILE)
+    if default.exists():
+        return default
+    matches = sorted(p for p in Path(".").glob("*[Kk]alibrasi*.xlsx") if not p.name.startswith("~$"))
+    return matches[0] if matches else None
+
+
+def clean_header_text(value: object) -> str:
+    if value is None or (isinstance(value, float) and pd.isna(value)):
+        return ""
+    return " ".join(str(value).split())
+
+
+def header_texts(raw: pd.DataFrame, spec: CalibrationSheetSpec, letter: str) -> list[str]:
+    col = column_index(letter)
+    if col >= raw.shape[1]:
+        return []
+    first, last = spec.header_rows
+    texts = [clean_header_text(raw.iat[row - 1, col]) for row in range(first, last + 1) if row - 1 < raw.shape[0]]
+    return [text for text in texts if text]
+
+
+def equation_text(texts: list[str]) -> str:
+    for text in texts:
+        if "=" in text:
+            return text
+    return ""
+
+
+def unique_names(names: list[str]) -> list[str]:
+    seen: dict[str, int] = {}
+    out = []
+    for name in names:
+        count = seen.get(name, 0)
+        out.append(name if count == 0 else f"{name} ({count + 1})")
+        seen[name] = count + 1
+    return out
+
+
+def parse_calibration_sheet(raw: pd.DataFrame, spec: CalibrationSheetSpec) -> dict[str, object]:
+    letters = column_letters("B", spec.last_col)
+    y_letters = {letter: (key, label) for key, letter, label in spec.ys}
+    x_letters = {pair.x_col: pair for pair in spec.pairs}
+
+    data_start = spec.header_rows[1]
+    block = raw.iloc[data_start:, :].copy()
+    first_y = column_index(spec.ys[0][1])
+    block = block[to_number(block.iloc[:, first_y]).notna()]
+
+    names = []
+    for letter in letters:
+        texts = header_texts(raw, spec, letter)
+        if letter in y_letters:
+            key, label = y_letters[letter]
+            names.append(f"{key} · {label}")
+        elif letter in x_letters:
+            pair = x_letters[letter]
+            names.append(f"{pair.x_key} · {pair.name}")
+        elif letter == spec.spt_col:
+            names.append("SPT")
+        elif letter == spec.veg_col:
+            names.append("Vegetasi")
+        else:
+            names.append(texts[-1] if texts else f"Kolom {letter}")
+    names = unique_names(names)
+
+    table = pd.DataFrame(index=block.index)
+    for letter, name in zip(letters, names):
+        idx = column_index(letter)
+        table[name] = block.iloc[:, idx] if idx < block.shape[1] else np.nan
+    for letter in spec.ffill_cols:
+        name = names[letters.index(letter)]
+        table[name] = table[name].ffill()
+    spt_name = names[letters.index(spec.spt_col)]
+    table[spt_name] = table[spt_name].map(lambda value: f"SPT {normalize_spt(value)}" if normalize_spt(value) else "")
+    for name in table.columns:
+        numeric = to_number(table[name])
+        if numeric.notna().sum() >= max(1, int(table[name].notna().sum() * 0.8)):
+            is_whole = numeric.dropna().apply(lambda v: float(v).is_integer()).all()
+            table[name] = numeric.astype("Int64") if is_whole else numeric
+    table = table.reset_index(drop=True)
+
+    analysis = pd.DataFrame(
+        {
+            "SPT": table[spt_name].str.replace("SPT ", "", regex=False),
+            "unit_lahan": to_number(block.iloc[:, column_index(spec.unit_col)]).astype("Int64").to_numpy(),
+            "vegetasi": block.iloc[:, column_index(spec.veg_col)].astype(str).str.strip().to_numpy(),
+        }
+    )
+    for key, letter, _ in spec.ys:
+        analysis[key] = to_number(block.iloc[:, column_index(letter)]).to_numpy()
+    for pair in spec.pairs:
+        idx = column_index(pair.x_col)
+        analysis[pair.x_key] = to_number(block.iloc[:, idx]).to_numpy() if idx < block.shape[1] else np.nan
+
+    equations = {pair.x_key: equation_text(header_texts(raw, spec, pair.x_col)) for pair in spec.pairs}
+    notes = []
+    tail = raw.iloc[data_start:, :]
+    for row in tail.itertuples(index=False):
+        for value in row:
+            text = clean_header_text(value)
+            if text.startswith("Alat Portabel"):
+                notes.append(text)
+    roles = {name: "Y" for letter, name in zip(letters, names) if letter in y_letters}
+    roles.update({name: "X" for letter, name in zip(letters, names) if letter in x_letters})
+    return {"table": table, "analysis": analysis, "equations": equations, "notes": notes, "roles": roles}
+
+
+@st.cache_data(show_spinner=False)
+def load_calibration_data(file_obj: str | Path | object) -> dict[str, object]:
+    sheets = read_raw_excel(file_obj)
+    parsed: dict[str, dict[str, object]] = {}
+    missing = []
+    for spec in CALIBRATION_SHEETS:
+        if spec.sheet not in sheets:
+            missing.append(spec.sheet)
             continue
-        predictors = [col for col in item["default_predictors"] if col in clean.columns]
-        _, item_summary, _ = regression_with_prediction(clean, item["target"], predictors, [])
-        if "R2" not in item_summary:
-            rows.append({"Y": item["label"], "alat": item["device"], "catatan": item_summary.get("catatan", "-")})
-            continue
-        rows.append(
+        parsed[spec.sheet] = parse_calibration_sheet(sheets[spec.sheet], spec)
+    return {"sheets": parsed, "missing": missing}
+
+
+def simple_linear_regression(x: pd.Series, y: pd.Series) -> dict[str, object]:
+    pair = pd.DataFrame({"x": to_number(x), "y": to_number(y)}).dropna()
+    n = len(pair)
+    if n < 4 or pair["x"].nunique() < 2:
+        return {"catatan": "Data tidak cukup (butuh minimal 4 pasangan X–Y dengan X bervariasi)."}
+    xv = pair["x"].to_numpy(dtype=float)
+    yv = pair["y"].to_numpy(dtype=float)
+    x_mean, y_mean = xv.mean(), yv.mean()
+    sxx = float(np.sum((xv - x_mean) ** 2))
+    sxy = float(np.sum((xv - x_mean) * (yv - y_mean)))
+    b1 = sxy / sxx
+    b0 = y_mean - b1 * x_mean
+    fitted = b0 + b1 * xv
+    resid = yv - fitted
+    sse = float(np.sum(resid**2))
+    sst = float(np.sum((yv - y_mean) ** 2))
+    ssr = sst - sse
+    df_res = n - 2
+    mse = sse / df_res
+    see = float(np.sqrt(mse))
+    se_b1 = see / np.sqrt(sxx)
+    se_b0 = see * np.sqrt(1 / n + x_mean**2 / sxx)
+    r2 = ssr / sst if sst > 0 else np.nan
+    adj_r2 = 1 - (1 - r2) * (n - 1) / df_res if sst > 0 else np.nan
+    r = float(np.corrcoef(xv, yv)[0, 1])
+    f_stat = ssr / mse if mse > 0 else np.nan
+
+    result: dict[str, object] = {
+        "n": n,
+        "b0": b0,
+        "b1": b1,
+        "se_b0": se_b0,
+        "se_b1": se_b1,
+        "t_b0": b0 / se_b0,
+        "t_b1": b1 / se_b1,
+        "t_b1_eq1": (b1 - 1) / se_b1,
+        "r": r,
+        "R2": r2,
+        "Adj_R2": adj_r2,
+        "F": f_stat,
+        "SSR": ssr,
+        "SSE": sse,
+        "SST": sst,
+        "MSR": ssr,
+        "MSE": mse,
+        "df_reg": 1,
+        "df_res": df_res,
+        "SEE": see,
+        "RMSE": float(np.sqrt(sse / n)),
+        "MAE": float(np.mean(np.abs(resid))),
+        "MAPE": float(np.mean(np.abs(resid) / np.abs(np.where(yv == 0, np.nan, yv)))) * 100,
+        "bias": float(np.mean(xv - yv)),
+        "DW": float(np.sum(np.diff(resid) ** 2) / sse) if sse > 0 else np.nan,
+        "x": xv,
+        "y": yv,
+        "fitted": fitted,
+        "resid": resid,
+        "x_mean": x_mean,
+        "sxx": sxx,
+        "index": pair.index.to_numpy(),
+    }
+    if stats is not None:
+        t_crit = float(stats.t.ppf(1 - ALPHA / 2, df_res))
+        result.update(
             {
-                "Y": item["label"],
-                "alat": item["device"],
-                "n": item_summary["n"],
-                "jumlah_prediktor": item_summary["jumlah_prediktor"],
-                "R2": item_summary["R2"],
-                "Adj_R2": item_summary["Adj_R2"],
-                "MAE": item_summary["MAE"],
-                "RMSE": item_summary["RMSE"],
-                "catatan": "",
+                "t_crit": t_crit,
+                "p_b0": float(2 * stats.t.sf(abs(result["t_b0"]), df_res)),
+                "p_b1": float(2 * stats.t.sf(abs(result["t_b1"]), df_res)),
+                "p_b1_eq1": float(2 * stats.t.sf(abs(result["t_b1_eq1"]), df_res)),
+                "ci_b0": (b0 - t_crit * se_b0, b0 + t_crit * se_b0),
+                "ci_b1": (b1 - t_crit * se_b1, b1 + t_crit * se_b1),
+                "p_F": float(stats.f.sf(f_stat, 1, df_res)) if pd.notna(f_stat) else np.nan,
+                "p_r": float(stats.pearsonr(xv, yv).pvalue),
             }
         )
-    summary_df = pd.DataFrame(rows)
-    st.dataframe(academic_display_table(summary_df), width="stretch", hide_index=True)
-    if "R2" in summary_df.columns:
-        fig_all = px.bar(
-            summary_df.dropna(subset=["R2"]),
-            x="Y",
-            y="R2",
-            color="Y",
-            title="Perbandingan R² Regresi untuk Semua Selisih Alat-Lab",
-            labels={"Y": "Y_galat (target respons)", "R2": "R²"},
+        if n >= 3:
+            shapiro = stats.shapiro(resid)
+            result["SW"] = float(shapiro.statistic)
+            result["p_SW"] = float(shapiro.pvalue)
+        resid_sq = resid**2
+        aux_r2 = np.corrcoef(xv, resid_sq)[0, 1] ** 2 if np.std(resid_sq) > 0 else 0.0
+        result["BP"] = float(n * aux_r2)
+        result["p_BP"] = float(stats.chi2.sf(result["BP"], 1))
+        paired = stats.ttest_rel(xv, yv)
+        result["t_paired"] = float(paired.statistic)
+        result["p_paired"] = float(paired.pvalue)
+    return result
+
+
+def calibration_model_rows(cal: dict[str, object]) -> pd.DataFrame:
+    rows = []
+    for spec in CALIBRATION_SHEETS:
+        sheet = cal["sheets"].get(spec.sheet)
+        if sheet is None:
+            continue
+        analysis = sheet["analysis"]
+        y_labels = {key: label for key, _, label in spec.ys}
+        for pair in spec.pairs:
+            res = simple_linear_regression(analysis[pair.x_key], analysis[pair.y_key])
+            row = {
+                "Sheet": spec.sheet,
+                "Y": f"{pair.y_key} · {y_labels[pair.y_key]}",
+                "X": f"{pair.x_key} · {pair.name}",
+                "model": f"{spec.sheet} · {pair.x_key} → {pair.y_key}",
+                "y_key": pair.y_key,
+                "x_key": pair.x_key,
+            }
+            if "b1" in res:
+                row.update(
+                    {
+                        "n": res["n"],
+                        "β₀": res["b0"],
+                        "β₁": res["b1"],
+                        "r": res["r"],
+                        "R²": res["R2"],
+                        "R² adj": res["Adj_R2"],
+                        "F": res["F"],
+                        "p (F)": res.get("p_F", np.nan),
+                        "SEE": res["SEE"],
+                        "RMSE": res["RMSE"],
+                        "MAE": res["MAE"],
+                    }
+                )
+            rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def significance_text(p: float | None) -> str:
+    if p is None or pd.isna(p):
+        return "tidak dapat diuji"
+    return "signifikan" if p < ALPHA else "tidak signifikan"
+
+
+def fmt_eq(b0: float, b1: float, y: str = "Y", x: str = "X") -> str:
+    sign = "+" if b1 >= 0 else "−"
+    return f"{y} = {b0:.4f} {sign} {abs(b1):.4f}{x}"
+
+
+def regression_scatter(res: dict[str, object], meta: pd.DataFrame, x_label: str, y_label: str):
+    x = res["x"]
+    y = res["y"]
+    plot_df = meta.loc[res["index"]].copy()
+    plot_df["x"] = x
+    plot_df["y"] = y
+    plot_df["prediksi"] = res["fitted"]
+    plot_df["residual"] = res["resid"]
+    plot_df["sampel"] = sample_label(plot_df)
+    fig = px.scatter(
+        plot_df,
+        x="x",
+        y="y",
+        hover_data={"sampel": True, "x": ":.3f", "y": ":.3f", "prediksi": ":.3f", "residual": ":.3f"},
+        labels={"x": x_label, "y": y_label, "sampel": "Sampel", "prediksi": "Ŷ", "residual": "Residual"},
+    )
+    fig.update_traces(marker={"size": 10, "color": PALETTE[0], "line": {"width": 1.5, "color": "white"}}, name="Data sampel", showlegend=True)
+
+    grid = np.linspace(float(np.min(x)), float(np.max(x)), 80)
+    line = res["b0"] + res["b1"] * grid
+    if "t_crit" in res:
+        se_fit = res["SEE"] * np.sqrt(1 / res["n"] + (grid - res["x_mean"]) ** 2 / res["sxx"])
+        band = res["t_crit"] * se_fit
+        fig.add_scatter(x=grid, y=line - band, mode="lines", line={"width": 0}, hoverinfo="skip", showlegend=False)
+        fig.add_scatter(
+            x=grid,
+            y=line + band,
+            mode="lines",
+            line={"width": 0},
+            fill="tonexty",
+            fillcolor="rgba(244,114,48,0.14)",
+            hoverinfo="skip",
+            name="Selang kepercayaan 95%",
         )
-        fig_all.update_xaxes(tickangle=-30)
-        st.plotly_chart(fig_all, width="stretch")
+    fig.add_scatter(x=grid, y=line, mode="lines", name="Garis regresi", line={"color": PALETTE[1], "width": 2.5})
+    lo = float(min(np.min(x), np.min(y)))
+    hi = float(max(np.max(x), np.max(y)))
+    fig.add_scatter(x=[lo, hi], y=[lo, hi], mode="lines", name="Garis 1:1", line={"color": AXIS, "dash": "dot", "width": 1.5})
+    return fig
 
 
-def render_recommendations(data: dict[str, pd.DataFrame]) -> None:
-    clean = data["clean"]
-    stats_df = all_agreement_stats(clean)
-    matrix = recommendation_matrix(stats_df)
+def residual_fitted_chart(res: dict[str, object]):
+    fig = px.scatter(x=res["fitted"], y=res["resid"], labels={"x": "Nilai prediksi Ŷ", "y": "Residual e"})
+    fig.update_traces(marker={"size": 9, "color": PALETTE[0], "line": {"width": 1.5, "color": "white"}})
+    fig.add_hline(y=0, line_color=AXIS, line_dash="dot")
+    return fig
 
-    st.subheader("Rekomendasi Teknis dan SOP Penggunaan Alat")
-    fig_score = px.bar(
-        matrix,
-        x="parameter",
-        y="skor_kelayakan",
-        color="alat",
-        barmode="group",
-        text=matrix["skor_kelayakan"].round(1),
-        title="Skor Kelayakan Alat per Parameter",
-        labels={"skor_kelayakan": "Skor kelayakan", "parameter": "Parameter"},
+
+def qq_chart(res: dict[str, object]):
+    resid = np.sort(np.asarray(res["resid"], dtype=float))
+    n = len(resid)
+    sd = np.std(resid, ddof=1) if n > 1 else 1.0
+    standardized = (resid - resid.mean()) / (sd if sd > 0 else 1.0)
+    probs = (np.arange(1, n + 1) - 0.5) / n
+    if stats is not None:
+        theoretical = stats.norm.ppf(probs)
+    else:
+        theoretical = np.sqrt(2) * np.array([np.math.erfinv(2 * p - 1) for p in probs])  # pragma: no cover
+    fig = px.scatter(x=theoretical, y=standardized, labels={"x": "Kuantil teoretis normal", "y": "Residual terstandar"})
+    fig.update_traces(marker={"size": 9, "color": PALETTE[0], "line": {"width": 1.5, "color": "white"}})
+    lim = float(max(abs(theoretical).max(), abs(standardized).max()))
+    fig.add_scatter(x=[-lim, lim], y=[-lim, lim], mode="lines", line={"color": PALETTE[1], "dash": "dash", "width": 1.5}, showlegend=False)
+    return fig
+
+
+def coefficient_table(res: dict[str, object]) -> pd.DataFrame:
+    ci_b0 = res.get("ci_b0", (np.nan, np.nan))
+    ci_b1 = res.get("ci_b1", (np.nan, np.nan))
+    return pd.DataFrame(
+        [
+            {
+                "Koefisien": "β₀ (intersep)",
+                "Estimasi": res["b0"],
+                "SE": res["se_b0"],
+                "t hitung": res["t_b0"],
+                "p-value": res.get("p_b0", np.nan),
+                "Batas bawah 95%": ci_b0[0],
+                "Batas atas 95%": ci_b0[1],
+                "Keputusan (α = 0,05)": significance_text(res.get("p_b0")),
+            },
+            {
+                "Koefisien": "β₁ (kemiringan X)",
+                "Estimasi": res["b1"],
+                "SE": res["se_b1"],
+                "t hitung": res["t_b1"],
+                "p-value": res.get("p_b1", np.nan),
+                "Batas bawah 95%": ci_b1[0],
+                "Batas atas 95%": ci_b1[1],
+                "Keputusan (α = 0,05)": significance_text(res.get("p_b1")),
+            },
+        ]
     )
-    fig_score.add_hline(y=75, line_dash="dash", line_color="#16A34A", annotation_text="Layak estimasi")
-    fig_score.add_hline(y=55, line_dash="dash", line_color="#F59E0B", annotation_text="Screening")
-    fig_score.add_hline(y=35, line_dash="dash", line_color="#DC2626", annotation_text="Terbatas")
-    st.plotly_chart(fig_score, width="stretch")
 
-    fig_tradeoff = px.scatter(
-        matrix,
-        x="RMSE",
-        y="Pearson_r",
-        size="skor_kelayakan",
-        color="rekomendasi",
-        hover_data=["parameter", "alat", "bias", "MAE", "persamaan_kalibrasi_lab"],
-        title="Trade-off Korelasi dan RMSE untuk Menilai Kelayakan",
-        labels={"Pearson_r": "r (Pearson)", "RMSE": "RMSE"},
+
+def anova_table(res: dict[str, object]) -> pd.DataFrame:
+    return pd.DataFrame(
+        [
+            {"Sumber variasi": "Regresi", "db": res["df_reg"], "JK (SS)": res["SSR"], "KT (MS)": res["MSR"], "F hitung": res["F"], "p-value": res.get("p_F", np.nan)},
+            {"Sumber variasi": "Residual (galat)", "db": res["df_res"], "JK (SS)": res["SSE"], "KT (MS)": res["MSE"], "F hitung": np.nan, "p-value": np.nan},
+            {"Sumber variasi": "Total", "db": res["df_res"] + 1, "JK (SS)": res["SST"], "KT (MS)": np.nan, "F hitung": np.nan, "p-value": np.nan},
+        ]
     )
-    fig_tradeoff.add_hline(y=0, line_dash="dot", line_color="#6B7280")
-    st.plotly_chart(fig_tradeoff, width="stretch")
 
-    st.markdown("#### Matriks Kelayakan Per Parameter")
-    display_cols = [
-        "parameter",
-        "alat",
-        "n",
-        "skor_kelayakan",
-        "rekomendasi",
-        "bias",
-        "MAE",
-        "RMSE",
-        "Pearson_r",
-        "Spearman_rho",
-        "persamaan_kalibrasi_lab",
+
+def assumption_table(res: dict[str, object]) -> pd.DataFrame:
+    dw = res.get("DW", np.nan)
+    if pd.isna(dw):
+        dw_note = "-"
+    elif 1.5 <= dw <= 2.5:
+        dw_note = "Tidak ada autokorelasi berarti"
+    else:
+        dw_note = "Indikasi autokorelasi"
+    rows = [
+        {
+            "Uji": "Normalitas residual (Shapiro–Wilk)",
+            "Statistik": res.get("SW", np.nan),
+            "p-value": res.get("p_SW", np.nan),
+            "Kesimpulan": "-" if pd.isna(res.get("p_SW", np.nan)) else ("Residual berdistribusi normal" if res["p_SW"] > ALPHA else "Residual tidak normal"),
+        },
+        {
+            "Uji": "Homoskedastisitas (Breusch–Pagan)",
+            "Statistik": res.get("BP", np.nan),
+            "p-value": res.get("p_BP", np.nan),
+            "Kesimpulan": "-" if pd.isna(res.get("p_BP", np.nan)) else ("Ragam residual konstan" if res["p_BP"] > ALPHA else "Indikasi heteroskedastisitas"),
+        },
+        {"Uji": "Autokorelasi (Durbin–Watson)", "Statistik": dw, "p-value": np.nan, "Kesimpulan": dw_note},
+        {
+            "Uji": "Kesesuaian kemiringan (H₀: β₁ = 1)",
+            "Statistik": res["t_b1_eq1"],
+            "p-value": res.get("p_b1_eq1", np.nan),
+            "Kesimpulan": "-" if pd.isna(res.get("p_b1_eq1", np.nan)) else ("β₁ tidak berbeda nyata dari 1" if res["p_b1_eq1"] > ALPHA else "β₁ berbeda nyata dari 1"),
+        },
+        {
+            "Uji": "Kesesuaian intersep (H₀: β₀ = 0)",
+            "Statistik": res["t_b0"],
+            "p-value": res.get("p_b0", np.nan),
+            "Kesimpulan": "-" if pd.isna(res.get("p_b0", np.nan)) else ("β₀ tidak berbeda nyata dari 0" if res["p_b0"] > ALPHA else "β₀ berbeda nyata dari 0"),
+        },
+        {
+            "Uji": "Beda rata-rata X dan Y (uji t berpasangan)",
+            "Statistik": res.get("t_paired", np.nan),
+            "p-value": res.get("p_paired", np.nan),
+            "Kesimpulan": "-" if pd.isna(res.get("p_paired", np.nan)) else ("Rata-rata X dan Y tidak berbeda nyata" if res["p_paired"] > ALPHA else "Rata-rata X dan Y berbeda nyata"),
+        },
     ]
-    st.dataframe(academic_display_table(matrix, display_cols), width="stretch", hide_index=True)
+    return pd.DataFrame(rows)
 
-    best = matrix.sort_values("skor_kelayakan", ascending=False).groupby("parameter", as_index=False).first()
-    st.markdown("#### Alat yang Paling Disarankan per Parameter")
-    st.dataframe(
-        academic_display_table(best, ["parameter", "alat", "skor_kelayakan", "rekomendasi", "persamaan_kalibrasi_lab"]),
-        width="stretch",
-        hide_index=True,
+
+def calibration_interpretation(res: dict[str, object], x_name: str, y_name: str, unit: str) -> None:
+    unit_text = f" {unit}" if unit else ""
+    direction = "naik" if res["b1"] >= 0 else "turun"
+    p_f = res.get("p_F", np.nan)
+    items = [
+        f"Persamaan: <b>{fmt_eq(res['b0'], res['b1'])}</b>.",
+        f"Setiap kenaikan 1{unit_text} pada X, Y {direction} sebesar <b>{abs(res['b1']):.4f}{unit_text}</b>.",
+        f"R² = <b>{res['R2']:.4f}</b>: X menjelaskan <b>{res['R2'] * 100:.1f}%</b> variasi Y "
+        f"(hubungan {corr_strength(res['r'])}, r = {res['r']:.3f}).",
+        f"Uji F: F = {res['F']:.3f}, p = {format_p(p_f)}, sehingga model <b>{significance_text(p_f)}</b> pada α = 0,05.",
+        f"Galat baku estimasi (SEE) {res['SEE']:.4f}{unit_text}; RMSE {res['RMSE']:.4f}{unit_text}.",
+    ]
+    accent = "#0aac23" if pd.notna(p_f) and p_f < ALPHA and res["R2"] >= 0.5 else ("#e59f00" if pd.notna(p_f) and p_f < ALPHA else "#dc3c3d")
+    insight_box(
+        f"<b>Interpretasi: {x_name} terhadap {y_name}</b><ul>" + "".join(f"<li>{item}</li>" for item in items) + "</ul>",
+        accent=accent,
     )
 
-    st.markdown("#### SOP Ringkas")
-    st.markdown(
-        """
-1. Ambil minimal 5 ulangan portabel pada titik yang sama, lalu gunakan rata-ratanya.
-2. Catat kelembapan, tekstur, C-organik, SPT, vegetasi, dan kondisi lahan untuk setiap sampel.
-3. Untuk keputusan pemupukan, gunakan nilai portabel sebagai screening awal, lalu koreksi dengan persamaan kalibrasi parameter terkait.
-4. Bila skor kelayakan berada pada kategori terbatas atau tidak disarankan, jangan gunakan alat sebagai dasar tunggal keputusan dosis.
-5. Lakukan kalibrasi lokal ulang ketika pindah SPT, tekstur dominan, atau rentang kelembapan tanah berubah nyata.
-6. Prioritaskan validasi laboratorium pada sampel dengan galat absolut tinggi, tanah sangat liat, C-organik ekstrem, atau kelembapan sangat tinggi.
-        """
-    )
 
-    st.markdown("#### Catatan Interpretasi Otomatis")
-    for _, row in best.iterrows():
-        st.write(
-            f"- {row['parameter']}: gunakan {row['alat']} sebagai opsi utama. "
-            f"Status: {row['rekomendasi']}. {row['persamaan_kalibrasi_lab']}."
+def calibration_sheet_label(sheet: str) -> str:
+    spec = CALIBRATION_SPEC_BY_SHEET.get(sheet)
+    return spec.label if spec else sheet
+
+
+def render_calibration_overview(cal: dict[str, object]) -> None:
+    rows = calibration_model_rows(cal)
+    section_title(
+        "Ringkasan regresi linear sederhana semua sheet",
+        "Setiap baris adalah satu model Y = β₀ + β₁X, dengan satu X terhadap satu Y.",
+    )
+    if rows.empty or "R²" not in rows.columns:
+        st.warning("Belum ada model yang dapat dihitung dari workbook ini.")
+        return
+
+    valid = rows.dropna(subset=["R²"])
+    significant = int((valid["p (F)"] < ALPHA).sum()) if "p (F)" in valid else 0
+    best = valid.sort_values("R²", ascending=False).iloc[0]
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Sheet dianalisis", len(cal["sheets"]), border=True)
+    k2.metric("Model X → Y", len(valid), border=True)
+    k3.metric("Model signifikan (p < 0,05)", f"{significant} / {len(valid)}", border=True)
+    k4.metric("R² tertinggi", f"{best['R²']:.3f}", best["model"], delta_color="off", delta_arrow="off", border=True)
+
+    left, right = st.columns([1.15, 1], gap="medium")
+    with left:
+        chart_title("Koefisien determinasi (R²) per model", "Batang berwarna penuh = model signifikan pada α = 0,05.")
+        plot_df = valid.copy()
+        plot_df["Status"] = np.where(plot_df["p (F)"] < ALPHA, "Signifikan", "Tidak signifikan")
+        plot_df["label"] = plot_df["Sheet"] + " · " + plot_df["x_key"] + " → " + plot_df["y_key"]
+        fig = px.bar(
+            plot_df.sort_values("R²"),
+            x="R²",
+            y="label",
+            orientation="h",
+            color="Status",
+            color_discrete_map={"Signifikan": PALETTE[0], "Tidak signifikan": "#b6d5f8"},
+            category_orders={"Status": ["Signifikan", "Tidak signifikan"]},
+            text=plot_df.sort_values("R²")["R²"].map(lambda v: f"{v:.3f}"),
+            hover_data={"X": True, "Y": True, "p (F)": ":.4f", "RMSE": ":.3f", "label": False},
+            labels={"label": ""},
         )
+        fig.update_traces(textposition="outside", textfont={"color": INK, "size": 11}, cliponaxis=False)
+        fig.update_xaxes(range=[0, max(1.0, float(plot_df["R²"].max()) * 1.12)])
+        show_chart(fig, height=max(320, 30 * len(plot_df) + 90), key="cal_r2")
+    with right:
+        chart_title("Model terbaik per variabel Y", "Dipilih berdasarkan R² tertinggi di antara X yang diuji untuk Y yang sama.")
+        best_rows = valid.sort_values("R²", ascending=False).groupby(["Sheet", "y_key"], as_index=False, sort=False).first()
+        best_rows["_order"] = best_rows["Sheet"].map({spec.sheet: i for i, spec in enumerate(CALIBRATION_SHEETS)})
+        best_rows = best_rows.sort_values(["_order", "y_key"])
+        best_rows["Persamaan"] = best_rows.apply(lambda r: fmt_eq(r["β₀"], r["β₁"]), axis=1)
+        best_rows["Status"] = best_rows["p (F)"].map(lambda p: "Signifikan" if p < ALPHA else "Tidak signifikan")
+        show_table(best_rows[["Sheet", "Y", "X", "R²", "p (F)", "Persamaan", "Status"]])
+
+    chart_title("Tabel lengkap semua model", "β₀ dan β₁ adalah koefisien hasil estimasi kuadrat terkecil (OLS).")
+    show_table(rows.drop(columns=["model", "y_key", "x_key"]))
+
+
+def render_calibration_regression(cal: dict[str, object]) -> None:
+    sheets = [spec.sheet for spec in CALIBRATION_SHEETS if spec.sheet in cal["sheets"]]
+    if not sheets:
+        st.warning("Tidak ada sheet kalibrasi yang dikenali.")
+        return
+
+    section_title(
+        "Regresi linear sederhana",
+        "Pilih sheet, variabel Y, lalu variabel X. Setiap model menguji satu X terhadap satu Y.",
+    )
+    c1, c2, c3 = st.columns([2.2, 1.6, 2.2])
+    sheet = stable_choice(c1, "Sheet", sheets, key="cal_reg_sheet", format_func=calibration_sheet_label)
+    spec = CALIBRATION_SPEC_BY_SHEET[sheet]
+    sheet_data = cal["sheets"][sheet]
+    analysis = sheet_data["analysis"]
+    y_labels = {key: label for key, _, label in spec.ys}
+    y_options = [key for key, _, _ in spec.ys]
+    y_key = stable_choice(c2, "Variabel Y", y_options, key=f"cal_reg_y_{sheet}", format_func=lambda key: f"{key} · {y_labels[key]}" if len(y_options) > 1 else key)
+    pairs = [pair for pair in spec.pairs if pair.y_key == y_key]
+    x_options = [pair.x_key for pair in pairs]
+    pair_by_x = {pair.x_key: pair for pair in pairs}
+    x_key = stable_choice(c3, "Variabel X", x_options, key=f"cal_reg_x_{sheet}_{y_key}", format_func=lambda key: f"{key} · {pair_by_x[key].name}")
+    pair = pair_by_x[x_key]
+
+    equation = sheet_data["equations"].get(x_key, "")
+    st.caption(
+        f"Y = {y_key} · {y_labels[y_key]}   |   X = {x_key} · {pair.name}"
+        + (f"   |   Rumus X pada sheet: {equation}" if equation else "")
+    )
+
+    res = simple_linear_regression(analysis[x_key], analysis[y_key])
+    if "b1" not in res:
+        st.warning(res.get("catatan", "Regresi tidak dapat dihitung."))
+        return
+    unit = spec.unit
+    unit_suffix = f" ({unit})" if unit else ""
+
+    m = st.columns(6)
+    m[0].metric("n", res["n"], border=True)
+    m[1].metric("β₀ (intersep)", f"{res['b0']:.4f}", border=True)
+    m[2].metric("β₁ (kemiringan)", f"{res['b1']:.4f}", border=True)
+    m[3].metric("R²", f"{res['R2']:.4f}", f"R² adj {res['Adj_R2']:.4f}", delta_color="off", delta_arrow="off", border=True)
+    m[4].metric("F hitung", f"{res['F']:.3f}", f"p = {format_p(res.get('p_F'))}", delta_color="off", delta_arrow="off", border=True)
+    m[5].metric("SEE", f"{res['SEE']:.4f}", f"RMSE {res['RMSE']:.4f}", delta_color="off", delta_arrow="off", border=True)
+
+    left, right = st.columns([1.5, 1], gap="medium")
+    with left:
+        with st.container(border=True):
+            chart_title(
+                f"{x_key} terhadap {y_key}: {pair.name}",
+                "Titik = sampel; garis oranye = regresi; pita = selang kepercayaan 95%; garis titik = 1:1.",
+            )
+            fig = regression_scatter(res, analysis, f"{x_key} · {pair.name}{unit_suffix}", f"{y_key} · {y_labels[y_key]}")
+            show_chart(fig, height=420, key="cal_scatter")
+    with right:
+        calibration_interpretation(res, x_key, y_key, unit)
+        st.latex(
+            rf"\hat{{Y}} = {res['b0']:.4f} {'+' if res['b1'] >= 0 else '-'} {abs(res['b1']):.4f}\,X"
+            rf"\qquad R^2 = {res['R2']:.4f}"
+        )
+
+    tab_stats, tab_assume, tab_compare, tab_data = st.tabs(
+        ["Koefisien & ANOVA", "Uji asumsi & kesesuaian", "Perbandingan X", "Data & residual"]
+    )
+    with tab_stats:
+        chart_title("Uji koefisien regresi (uji t)", "H₀: koefisien = 0. Selang kepercayaan 95% memakai distribusi t dengan db = n − 2.")
+        show_table(coefficient_table(res))
+        c1, c2 = st.columns([1.4, 1], gap="medium")
+        with c1:
+            chart_title("Tabel ANOVA (uji F)", "H₀: model tidak menjelaskan variasi Y (β₁ = 0).")
+            show_table(anova_table(res))
+        with c2:
+            chart_title("Ringkasan model")
+            summary = pd.DataFrame(
+                [
+                    {"Ukuran": "r (Pearson)", "Nilai": res["r"]},
+                    {"Ukuran": "R²", "Nilai": res["R2"]},
+                    {"Ukuran": "R² adj", "Nilai": res["Adj_R2"]},
+                    {"Ukuran": "SEE", "Nilai": res["SEE"]},
+                    {"Ukuran": "RMSE", "Nilai": res["RMSE"]},
+                    {"Ukuran": "MAE", "Nilai": res["MAE"]},
+                    {"Ukuran": "MAPE (%)", "Nilai": res["MAPE"]},
+                    {"Ukuran": "Bias rata-rata (X − Y)", "Nilai": res["bias"]},
+                ]
+            )
+            show_table(summary)
+    with tab_assume:
+        show_table(assumption_table(res))
+        c1, c2 = st.columns(2, gap="medium")
+        with c1:
+            chart_title("Residual terhadap nilai prediksi", "Pola acak di sekitar nol menandakan model linear sesuai dan ragam konstan.")
+            show_chart(residual_fitted_chart(res), height=320, key="cal_resid")
+        with c2:
+            chart_title("Normal Q–Q plot residual", "Titik yang mengikuti garis menandakan residual mendekati normal.")
+            show_chart(qq_chart(res), height=320, key="cal_qq")
+    with tab_compare:
+        chart_title(f"Semua X yang diuji terhadap {y_key}", "Bandingkan kekuatan dan ketepatan setiap X untuk Y yang sama.")
+        compare_rows = []
+        for other in pairs:
+            other_res = simple_linear_regression(analysis[other.x_key], analysis[y_key])
+            if "b1" not in other_res:
+                continue
+            compare_rows.append(
+                {
+                    "X": f"{other.x_key} · {other.name}",
+                    "n": other_res["n"],
+                    "Persamaan": fmt_eq(other_res["b0"], other_res["b1"]),
+                    "r": other_res["r"],
+                    "R²": other_res["R2"],
+                    "R² adj": other_res["Adj_R2"],
+                    "F": other_res["F"],
+                    "p (F)": other_res.get("p_F", np.nan),
+                    "SEE": other_res["SEE"],
+                    "RMSE": other_res["RMSE"],
+                    "Status": significance_text(other_res.get("p_F")),
+                }
+            )
+        compare_df = pd.DataFrame(compare_rows)
+        if not compare_df.empty:
+            c1, c2 = st.columns([1, 1.6], gap="medium")
+            with c1:
+                fig = px.bar(
+                    compare_df,
+                    x="X",
+                    y="R²",
+                    text=compare_df["R²"].map(lambda v: f"{v:.3f}"),
+                    labels={"X": ""},
+                )
+                fig.update_traces(marker_color=PALETTE[0], textposition="outside", textfont={"color": INK}, cliponaxis=False)
+                fig.update_yaxes(range=[0, max(1.0, float(compare_df["R²"].max()) * 1.15)])
+                show_chart(fig, height=300, key="cal_compare")
+            with c2:
+                show_table(compare_df)
+    with tab_data:
+        data_df = analysis.loc[res["index"], ["SPT", "unit_lahan", "vegetasi"]].copy()
+        data_df.insert(0, "SPT", data_df.pop("SPT").map(lambda v: f"SPT {v}"))
+        data_df = data_df.rename(columns={"unit_lahan": "Unit lahan", "vegetasi": "Vegetasi"})
+        data_df[f"X ({x_key})"] = res["x"]
+        data_df[f"Y ({y_key})"] = res["y"]
+        data_df["Ŷ prediksi"] = res["fitted"]
+        data_df["Residual e"] = res["resid"]
+        show_table(data_df, height=420)
+
+
+def style_calibration_table(table: pd.DataFrame, roles: dict[str, str]):
+    def column_style(column: pd.Series) -> list[str]:
+        role = roles.get(column.name)
+        if role == "Y":
+            return ["background-color: #fff6d6"] * len(column)
+        if role == "X":
+            return ["background-color: #e8f1fc"] * len(column)
+        return [""] * len(column)
+
+    numeric_cols = [col for col in table.columns if pd.api.types.is_numeric_dtype(table[col])]
+    formats = {col: "{:.3f}" for col in numeric_cols if pd.api.types.is_float_dtype(table[col])}
+    table = table.copy()
+    for col in table.columns:
+        if table[col].dtype == object:
+            table[col] = table[col].map(lambda v: "" if v is None or (not isinstance(v, str) and pd.isna(v)) else v)
+    return table.style.apply(column_style, axis=0).format(formats, na_rep="")
+
+
+def render_calibration_sheets(cal: dict[str, object]) -> None:
+    sheets = [spec.sheet for spec in CALIBRATION_SHEETS if spec.sheet in cal["sheets"]]
+    if not sheets:
+        st.warning("Tidak ada sheet kalibrasi yang dikenali.")
+        return
+    section_title("Data per sheet", "Tampilan tabel sesuai workbook. Kolom kuning = variabel Y (lab), kolom biru = variabel X.")
+    sheet = stable_choice(st, "Sheet", sheets, key="cal_data_sheet", format_func=calibration_sheet_label)
+    spec = CALIBRATION_SPEC_BY_SHEET[sheet]
+    sheet_data = cal["sheets"][sheet]
+    table: pd.DataFrame = sheet_data["table"]
+    roles: dict[str, str] = sheet_data["roles"]
+
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Baris data", len(table), border=True)
+    k2.metric("SPT", table["SPT"].nunique() if "SPT" in table else "-", border=True)
+    k3.metric("Variabel Y", len(spec.ys), border=True)
+    k4.metric("Variabel X", len(spec.pairs), border=True)
+
+    st.dataframe(style_calibration_table(table, roles), width="stretch", hide_index=True, height=460)
+
+    left, right = st.columns([1.4, 1], gap="medium")
+    with left:
+        chart_title("Statistik deskriptif variabel Y dan X")
+        analysis = sheet_data["analysis"]
+        y_labels = {key: label for key, _, label in spec.ys}
+        var_cols = [key for key, _, _ in spec.ys] + [pair.x_key for pair in spec.pairs]
+        names = {**{key: f"{key} · {y_labels[key]}" for key in y_labels}, **{pair.x_key: f"{pair.x_key} · {pair.name}" for pair in spec.pairs}}
+        numeric = analysis[var_cols].apply(to_number)
+        desc = pd.DataFrame(
+            {
+                "Variabel": [names[col] for col in var_cols],
+                "n": numeric.count().to_numpy(),
+                "Rata-rata": numeric.mean().to_numpy(),
+                "SD": numeric.std().to_numpy(),
+                "Min": numeric.min().to_numpy(),
+                "Median": numeric.median().to_numpy(),
+                "Maks": numeric.max().to_numpy(),
+            }
+        )
+        show_table(desc)
+    with right:
+        chart_title("Pasangan model pada sheet ini")
+        pair_rows = [
+            {
+                "Model": f"{pair.x_key} → {pair.y_key}",
+                "X": pair.name,
+                "Y": y_labels[pair.y_key],
+                "Rumus X di sheet": sheet_data["equations"].get(pair.x_key, "") or "-",
+            }
+            for pair in spec.pairs
+        ]
+        show_table(pd.DataFrame(pair_rows))
+        for note in sheet_data["notes"]:
+            st.caption(note)
+
+
+# ---------------------------------------------------------------------------
+# Kerangka aplikasi
+# ---------------------------------------------------------------------------
+
+
+def data_source_picker(dataset: str) -> tuple[str | Path | object | None, str | None]:
+    if dataset == "Data Kalibrasi":
+        default_file = first_calibration_file()
+        key = "uploaded_calibration"
+        label = "Unggah workbook Data Kalibrasi (.xlsx)"
+    else:
+        default_file = first_existing_file()
+        key = "uploaded_workbook"
+        label = "Unggah workbook Lab vs Portabel (.xlsx)"
+    uploaded = st.file_uploader(label, type=["xlsx"], key=key)
+    if uploaded is not None:
+        st.success(f"Memakai file unggahan: **{uploaded.name}**")
+        return uploaded, uploaded.name
+    if default_file:
+        st.caption(f"Memakai file lokal **{default_file.name}**. Unggah file lain untuk menggantinya.")
+        return default_file, default_file.name
+    st.error("Tidak ada file Excel yang sesuai di folder kerja.")
+    return None, None
+
+
+def render_hero(slot, dataset: str, file_name: str | None, chips: list[str]) -> None:
+    if dataset == "Data Kalibrasi":
+        eyebrow = "Data kalibrasi"
+        title = "Regresi Linear Kalibrasi Alat Portabel"
+        subtitle = "Uji regresi linear sederhana setiap variabel X terhadap variabel Y laboratorium, per sheet: kadar air, pH, N, P, dan K."
+    else:
+        eyebrow = "Lab vs portabel"
+        title = APP_TITLE
+        subtitle = (
+            "Seberapa akurat alat portabel dibanding laboratorium, dan faktor tanah apa yang memengaruhi selisihnya. "
+            "Data tanah Suleman: lab, alat portabel, tekstur, C-organik, dan kelembapan."
+        )
+    all_chips = ([file_name] if file_name else []) + chips
+    chip_html = "".join(f"<span class='hero-chip'>{chip}</span>" for chip in all_chips)
+    slot.markdown(
+        f"""
+<div class="hero">
+  <div class="hero-eyebrow">{eyebrow}</div>
+  <div class="hero-title">{title}</div>
+  <div class="hero-sub">{subtitle}</div>
+  <div class="hero-chips">{chip_html}</div>
+</div>
+""",
+        unsafe_allow_html=True,
+    )
 
 
 def main() -> None:
-    st.set_page_config(page_title=APP_TITLE, layout="wide")
-    st.title(APP_TITLE)
-    st.caption("Aplikasi analisis komprehensif data tanah Suleman: lab, alat portabel, tekstur, C-organik, dan kelembapan.")
+    st.set_page_config(page_title=APP_TITLE, page_icon=":material/grass:", layout="wide", initial_sidebar_state="collapsed")
+    inject_css()
+    setup_plotly_theme()
 
-    data_source = sidebar_data_source()
+    hero_slot = st.empty()
+
+    dataset_col, nav_col, data_col, help_col = st.columns([1.9, 4.2, 1.1, 1.1], vertical_alignment="center")
+    if st.session_state.get("active_dataset") not in DATASETS:
+        st.session_state["active_dataset"] = DATASETS[0]
+    dataset = dataset_col.segmented_control("Dataset", DATASETS, key="active_dataset", label_visibility="collapsed")
+    if dataset not in DATASETS:
+        dataset = DATASETS[0]
+
+    with data_col.popover("Sumber data", icon=":material/folder_open:", width="stretch"):
+        data_source, file_name = data_source_picker(dataset)
+    with help_col.popover("Istilah", icon=":material/menu_book:", width="stretch"):
+        st.markdown(CALIBRATION_GLOSSARY if dataset == "Data Kalibrasi" else GLOSSARY)
+
+    pages = CALIBRATION_PAGES if dataset == "Data Kalibrasi" else PAGES
+    page_key = "cal_active_page" if dataset == "Data Kalibrasi" else "active_page"
+    if st.session_state.get(page_key) not in pages:
+        st.session_state[page_key] = pages[0]
+    page = nav_col.segmented_control("Halaman", pages, key=page_key, label_visibility="collapsed")
+    if page not in pages:
+        page = pages[0]
+
     if data_source is None:
+        render_hero(hero_slot, dataset, None, [])
+        st.warning("Belum ada data. Buka menu **Sumber data** di kanan atas untuk mengunggah workbook Excel.")
         st.stop()
+
+    if dataset == "Data Kalibrasi":
+        with st.spinner("Membaca workbook kalibrasi..."):
+            cal = load_calibration_data(data_source)
+        sheet_names = list(cal["sheets"])
+        n_models = sum(len(CALIBRATION_SPEC_BY_SHEET[name].pairs) for name in sheet_names)
+        render_hero(hero_slot, dataset, file_name, [f"{len(sheet_names)} sheet", f"{n_models} model X → Y", "Regresi linear sederhana (OLS)"])
+        if cal["missing"]:
+            st.warning("Sheet tidak ditemukan di workbook: " + ", ".join(cal["missing"]))
+        renderers = {
+            "Ringkasan Kalibrasi": render_calibration_overview,
+            "Regresi Linear": render_calibration_regression,
+            "Data per Sheet": render_calibration_sheets,
+        }
+        renderers[page](cal)
+        return
 
     with st.spinner("Membaca dan membersihkan workbook..."):
         data = load_data(data_source)
-
-    st.sidebar.header("Navigasi Analisis")
-    if st.session_state.get("active_page") not in PAGES:
-        st.session_state["active_page"] = PAGES[0]
-    page = st.sidebar.radio("Pilih halaman", PAGES, key="active_page")
-    st.sidebar.caption("Pilihan halaman disimpan, jadi klik filter atau grafik tidak akan memindahkan Anda ke halaman lain.")
-
+    clean = data["clean"]
+    render_hero(
+        hero_slot,
+        dataset,
+        file_name,
+        [f"{len(clean)} sampel", f"{clean['SPT'].nunique()} SPT", "Lab vs Portabel 1 dan 2", "pH · N · P · K · Kelembapan"],
+    )
     renderers = {
         "Ringkasan": render_overview,
         "Korelasi Lab-Portabel": render_correlation,
